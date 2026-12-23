@@ -1,4 +1,10 @@
-import app from './lib/app.js';
+try {
+  process.loadEnvFile();
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+
+const { default: app } = await import('./lib/app.js');
 
 const PORT = Number(process.env.PORT || 3001);
 

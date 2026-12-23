@@ -13,6 +13,8 @@ npm run dev:all      # Vite en :5173 + backend en :3001
 npm run build && npm start   # backend sirve dist/ en :3001 (incluye PWA)
 ```
 
+En producción se redirige el tráfico remoto a HTTPS; localhost queda disponible para desarrollo.
+
 ## Mobile y PWA (instalar como app)
 
 La interfaz usa Tailwind CSS v4 + `@tailwindcss/vite`, con layout responsive (menú lateral tipo drawer en móvil, tarjetas y modales adaptados a pantallas pequeñas y `safe-area` para pantallas con notch).
@@ -36,7 +38,7 @@ El error de "límite de 100 MB" se debía a que el proyecto incluía `screenshot
 
 - `.vercelignore` excluye `screenshots/`, `.git/`, `node_modules/`, `dist/`, `scratch/` y respaldos.
 - Ya no se usa Puppeteer/Chromium ni se generan capturas.
-- Las dependencias de producción son solo `express`, `cors` y `unpdf` (~3 MB).
+- Las dependencias de producción son solo `express` y `unpdf` (~3 MB).
 - `vercel.json` compila Vite a `dist/` y enruta `/api/*` a `api/index.js` (Express como Vercel Function, `maxDuration: 60`).
 
 ```bash
@@ -57,6 +59,8 @@ docker compose up -d --build
 # http://localhost:3001
 ```
 
+En producción publica Docker detrás de un proxy HTTPS y define `TRUST_PROXY=1` solo si hay exactamente un proxy confiable delante del contenedor.
+
 La imagen multi-stage usa `node:24-alpine`, instala solo dependencias de producción y guarda `titles.json` en el volumen `/data`.
 
 ## Variables de entorno
@@ -74,6 +78,17 @@ La imagen multi-stage usa `node:24-alpine`, instala solo dependencias de producc
 | `MAX_PAGES` | `10` | Máximo de páginas de resultados por placa |
 | `REQUEST_TIMEOUT_MS` | `30000` | Timeout por petición HTTP |
 | `REQUEST_RETRIES` | `2` | Reintentos por petición |
+| `TRUST_PROXY` | `0` | Usa `1` solo con exactamente un proxy HTTPS de confianza delante de Docker |
+
+## Seguridad y privacidad
+
+- Las rutas API son públicas, con límites de solicitudes y validación de placas y tamaño de listas. No introduzcas información personal ni contraseñas en ANNA.
+- Las respuestas aplican CSP, anti-framing, `nosniff`, política de referer y permisos de navegador.
+- No se conecta a una base de datos: Row Level Security y queries parametrizadas no aplican. No hay carga de archivos en el servidor. Los documentos que ANNA muestra provienen de enlaces oficiales.
+- No se usa analítica ni cookies. Las páginas de [privacidad](/privacidad.html), [cookies](/cookies.html) y [términos](/terminos.html) explican el uso actual.
+- Los respaldos locales de placas se ignoran en Git. La retirada de Git no borra esos datos de commits históricos previos.
+- `.github/workflows/ci.yml` construye y audita dependencias en GitHub Actions. `.github/workflows/version-release.yml` crea una versión patch, etiqueta y release al recibir cada push a `main`.
+- El contacto incluido actualmente es Jorge Vallejo, Manizales, Caldas, Colombia; jorgevallejo2990@gmail.com y WhatsApp +57 300 594 0829.
 
 ## API
 
@@ -83,6 +98,8 @@ La imagen multi-stage usa `node:24-alpine`, instala solo dependencias de producc
 - `GET /api/scrape/:placa`
 - `GET /api/scrape-all`
 - `POST /api/clear-cache`
+
+Los límites de solicitudes son por proceso; en despliegues serverless distribuidos configura también el limitador del proveedor.
 
 ## Mejoras de eficiencia
 

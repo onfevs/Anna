@@ -1,7 +1,7 @@
 {
   "name": "anna",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "engines": {
     "node": "24.x"
@@ -21,7 +21,6 @@
     "vite": "^8.3.0"
   },
   "dependencies": {
-    "cors": "^2.8.6",
     "express": "^5.2.1",
     "unpdf": "^3.1.0"
   }

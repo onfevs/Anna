@@ -13,6 +13,10 @@ dist-ssr
 *.local
 .vercel
 screenshots/
+.env
+.env.*
+!.env.example
+anna_titulos_backup*.json
 
 # Editor directories and files
 .vscode/*
