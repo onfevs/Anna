@@ -10,8 +10,25 @@ Requiere Node.js 24+.
 npm install
 npm run dev:all      # Vite en :5173 + backend en :3001
 # o
-npm run build && npm start   # backend sirve dist/ en :3001
+npm run build && npm start   # backend sirve dist/ en :3001 (incluye PWA)
 ```
+
+## Mobile y PWA (instalar como app)
+
+La interfaz usa Tailwind CSS v4 + `@tailwindcss/vite`, con layout responsive (menú lateral tipo drawer en móvil, tarjetas y modales adaptados a pantallas pequeñas y `safe-area` para pantallas con notch).
+
+ANNA se puede instalar como una aplicación normal desde el navegador, sin tienda de apps:
+
+- **Android / Chrome / Edge**: pulsa el botón de instalar (barra superior o menú lateral) o abre el menú del navegador y elige **Instalar aplicación** / **Agregar a pantalla de inicio**.
+- **iPhone / iPad (Safari)**: abre **Configuración → Instalar ANNA** (o el botón de instalación) y sigue los pasos: **Compartir → Agregar a pantalla de inicio**.
+- **Escritorio (Chrome / Edge)**: usa el icono de instalar en la barra de direcciones o **Configuración → Instalar ANNA**.
+
+Detalles técnicos:
+
+- `public/manifest.webmanifest` define nombre, colores, `display: standalone` e iconos 192/512/maskable.
+- `public/sw.js` es el service worker: precarga la interfaz (HTML, JS, CSS e iconos) para abrirla sin conexión y deja `/api/*` siempre contra la red. Solo se registra en el build de producción (`dist/`).
+- Express (`lib/app.js`) y `vercel.json` envían `sw.js` y `manifest.webmanifest` con cabeceras de revalidación (`no-cache`).
+- Los iconos PWA están en `public/icons/` y se generan a partir de `icon.svg`.
 
 ## Deploy en Vercel
 

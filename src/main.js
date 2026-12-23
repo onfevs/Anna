@@ -4,9 +4,11 @@
  */
 
 import { diccionario } from './diccionario.js';
+import { initPwa, syncBodyScrollLock } from './pwa.js';
 
 const API_BASE = '/api';
 const ANM_NOTIFICATIONS_URL = 'https://www.anm.gov.co/notificaciones-por-avisos';
+const MOBILE_QUERY = '(max-width: 767px)';
 
 // ═══════════════════════════════════════
 // State
@@ -18,12 +20,18 @@ const state = {
   currentView: 'dashboard',
   currentFilter: 'all',
   currentTitlesTab: 'titulos',
+  currentMineralFilter: 'todos',
+  notifYearFilter: '',
   isScanning: false,
   scanProgress: { current: 0, total: 0 },
   abortController: null,
   resolvedNotifications: new Set(),
   pinnedTitles: new Set()
 };
+
+// Inicializa PWA (instalación, service worker) antes de que el navegador
+// dispare beforeinstallprompt.
+initPwa();
 
 // Load persisted results from localStorage
 function loadPersistedResults() {
@@ -132,14 +140,46 @@ async function fetchTitles() {
 }
 
 function loadDefaultTitles() {
-  const saved = localStorage.getItem('anna_titles');
-  if (saved) return JSON.parse(saved);
+  try {
+    const saved = localStorage.getItem('anna_titles');
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch (e) {
+    console.error('Error loading saved titles:', e);
+  }
   return [
     'FAF-143', 'FAF-144', 'FAF-14C', 'FD5-10K', 'FD5-10V1',
     'GE3-11571X', 'GE3-11572X', 'HB1-103', 'HB1-105',
     'HH2-12001X', 'IE7-14541', 'IE7-14581', 'IJN-11331',
     'IL3-16181', 'IL3-16201', 'SGL-09001'
   ];
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[char]));
+}
+
+function getNotificationText(notif) {
+  if (notif.content) {
+    return escapeHtml(notif.content).replace(/\n/g, '<br>');
+  }
+  return Object.entries(notif)
+    .filter(([key]) => !key.includes('_url') && !key.includes('_link') &&
+      key !== 'placa' && key !== 'scrapedAt' && key !== 'links' &&
+      key !== 'Resumen (Resuelve)' && key !== 'isNew' && key !== 'firstSeenAt')
+    .map(([key, value]) => {
+      const text = typeof value === 'object' && value !== null ? JSON.stringify(value) : value;
+      return `<strong>${escapeHtml(key)}:</strong> ${escapeHtml(text)}`;
+    })
+    .join('<br>');
 }
 
 async function saveTitles(titles) {
@@ -435,11 +475,9 @@ function updateStats() {
   
   const totalNotifs = getTotalUnresolvedNotificationsCount();
   const badge = document.getElementById('notification-count');
-  if (totalNotifs > 0) {
+  if (badge) {
     badge.textContent = totalNotifs;
-    badge.style.display = 'inline';
-  } else {
-    badge.style.display = 'none';
+    badge.classList.toggle('hidden', totalNotifs === 0);
   }
 }
 
@@ -571,7 +609,8 @@ function renderTitlesGrid() {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const placa = btn.dataset.placa;
-      btn.closest('.title-card').classList.add('scanning');
+      btn.disabled = true;
+      btn.closest('.title-card')?.classList.add('scanning');
       await scrapeTitle(placa);
       renderTitlesGrid();
       updateStats();
@@ -597,7 +636,7 @@ function renderTitlesGrid() {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const placa = btn.dataset.placa;
-      window.open(`${ANM_NOTIFICATIONS_URL}?field_placa_value=${encodeURIComponent(placa)}`, '_blank');
+      window.open(`${ANM_NOTIFICATIONS_URL}?field_placa_value=${encodeURIComponent(placa)}`, '_blank', 'noopener,noreferrer');
     });
   });
 }
@@ -606,87 +645,84 @@ function renderTitleCard(placa, result) {
   let statusClass = 'status-pending';
   let statusText = 'Sin escanear';
   let cardClass = '';
-  let bodyContent = 'Pendiente de escaneo';
-  
+  let bodyContent = '<span class="text-slate-500">Pendiente de escaneo</span>';
+  let showNewBadge = false;
+
   if (result) {
     if (result.error) {
       statusClass = 'status-error';
       statusText = 'Error';
-      bodyContent = `Error: ${result.error}`;
+      bodyContent = `<span class="break-words text-slate-400">Error: ${escapeHtml(result.error)}</span>`;
     } else {
       const unresolvedCount = getUnresolvedCount(result, placa);
       const totalCount = result.notifications ? result.notifications.length : 0;
-      
+
       if (unresolvedCount > 0) {
         statusClass = 'status-alert';
         statusText = `${unresolvedCount} Alerta(s)`;
         cardClass = 'has-alerts';
-        
-        const hasNew = result.notifications && result.notifications.some(n => n.isNew);
-        if (hasNew) {
-          statusText += ` <span style="font-size:0.6rem; background:var(--accent-red); color:white; padding:0.1rem 0.3rem; border-radius:10px; animation: pulse 2s infinite;">NEW</span>`;
-        }
-        
-        bodyContent = `<span class="notification-count">⚠️ ${unresolvedCount} requerimiento(s) pendiente(s)</span>`;
+        showNewBadge = Boolean(result.notifications?.some(n => n.isNew));
+
+        bodyContent = `<span class="font-semibold text-red-300">⚠️ ${unresolvedCount} requerimiento(s) pendiente(s)</span>`;
         if (totalCount > unresolvedCount) {
-          bodyContent += `<br><span style="font-size:0.8rem; color:var(--text-secondary)">(+${totalCount - unresolvedCount} resuelto(s))</span>`;
+          bodyContent += `<br><span class="text-[11px] text-slate-500">(+${totalCount - unresolvedCount} resuelto(s))</span>`;
         }
       } else {
         statusClass = 'status-clean';
         statusText = 'Sin novedad';
         cardClass = 'clean';
         if (totalCount > 0) {
-          bodyContent = `<span class="no-notification">✅ Todos los ${totalCount} requerimientos resueltos</span>`;
+          bodyContent = `<span class="font-medium text-emerald-300">✅ Todos los ${totalCount} requerimientos resueltos</span>`;
         } else {
-          bodyContent = '<span class="no-notification">✅ Sin notificaciones pendientes</span>';
+          bodyContent = '<span class="font-medium text-emerald-300">✅ Sin notificaciones pendientes</span>';
         }
       }
     }
   }
-  
+
   const tipo = result?.tipo || 'Título';
   const titular = result?.titular || '';
   const etapa = result?.etapa || '';
   const municipio = result?.municipio || '';
   const mineral = (result?.mineral || '').toLowerCase();
-  
-  let cardStyle = '';
-  if (mineral.includes('oro')) {
-    cardStyle = 'border-left: 4px solid #fbbf24; border-bottom: 1px solid #fbbf2433; border-top: 1px solid #fbbf2433; border-right: 1px solid #fbbf2433; box-shadow: 0 4px 15px -3px rgba(251, 191, 36, 0.1);';
-  } else if (mineral.includes('esmeralda')) {
-    cardStyle = 'border-left: 4px solid #10b981; border-bottom: 1px solid #10b98133; border-top: 1px solid #10b98133; border-right: 1px solid #10b98133; box-shadow: 0 4px 15px -3px rgba(16, 185, 129, 0.1);';
-  }
-  
+  const mineralClass = mineral.includes('oro')
+    ? 'mineral-gold'
+    : mineral.includes('esmeralda')
+      ? 'mineral-emerald'
+      : '';
+  const isPinned = state.pinnedTitles.has(placa);
+  const placaSafe = escapeHtml(placa);
+
   return `
-    <div class="title-card ${cardClass}" data-placa="${placa}" style="${cardStyle}">
-      <div class="title-card-header" style="align-items:flex-start;">
-        <div style="display:flex; flex-direction:column; gap:0.3rem;">
-          <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
-            <span class="title-card-placa">${placa}</span>
-            <span style="font-size:0.65rem; padding:0.15rem 0.4rem; background:rgba(255,255,255,0.1); border-radius:10px; font-weight:600; text-transform:uppercase;">${tipo}</span>
-            ${etapa ? `<span style="font-size:0.65rem; padding:0.15rem 0.4rem; background:var(--surface-light); border-radius:4px; color:var(--text-secondary);">⚙️ ${etapa}</span>` : ''}
-            ${municipio ? `<span style="font-size:0.65rem; padding:0.15rem 0.4rem; background:var(--surface-light); border-radius:4px; color:var(--text-secondary);">📍 ${municipio}</span>` : ''}
+    <article class="title-card ${cardClass} ${mineralClass}" data-placa="${placaSafe}">
+      <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="title-card-placa">${placaSafe}</span>
+            <span class="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-300">${escapeHtml(tipo)}</span>
+            ${etapa ? `<span class="rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-slate-400">⚙️ ${escapeHtml(etapa)}</span>` : ''}
+            ${municipio ? `<span class="rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-slate-400">📍 ${escapeHtml(municipio)}</span>` : ''}
           </div>
-          ${titular ? `<span style="font-size:0.75rem; color:var(--text-secondary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:200px;" title="${titular}">${titular}</span>` : ''}
+          ${titular ? `<p class="mt-1.5 truncate text-xs text-slate-400" title="${escapeHtml(titular)}">${escapeHtml(titular)}</p>` : ''}
         </div>
-        <div style="display:flex; flex-direction:column; align-items:flex-end; gap:0.5rem; margin-left:auto;">
-          <button class="pin-btn" data-placa="${placa}" style="background:none; border:none; cursor:pointer; font-size:1.1rem; opacity:${state.pinnedTitles.has(placa) ? '1' : '0.2'}; transition:all 0.2s; filter: ${state.pinnedTitles.has(placa) ? 'drop-shadow(0 0 2px var(--accent-amber))' : 'none'};" title="${state.pinnedTitles.has(placa) ? 'Desfijar' : 'Fijar al inicio'}">📌</button>
-          <span class="title-card-status ${statusClass}">${statusText}</span>
-        </div>
-      </div>
-      <div class="title-card-body">${bodyContent}</div>
-      <div class="title-card-footer">
-        <span class="title-card-time">${result ? timeAgo(result.scrapedAt) : ''}</span>
-        <div class="title-card-actions">
-          <button class="card-action-btn card-scan-btn" data-placa="${placa}" title="Escanear">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-          </button>
-          <button class="card-action-btn card-anm-btn" data-placa="${placa}" title="Ver en ANM">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-          </button>
+        <div class="flex shrink-0 flex-col items-end gap-1.5">
+          <button class="pin-btn inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-base leading-none transition hover:bg-white/5 sm:h-7 sm:w-7 ${isPinned ? 'opacity-100' : 'opacity-40 hover:opacity-80'}" data-placa="${placaSafe}" type="button" title="${isPinned ? 'Desfijar' : 'Fijar al inicio'}" aria-label="${isPinned ? 'Desfijar' : 'Fijar al inicio'}" aria-pressed="${isPinned}">📌</button>
+          <span class="status-badge ${statusClass}">${statusText}${showNewBadge ? ' <span class="new-badge">NEW</span>' : ''}</span>
         </div>
       </div>
-    </div>
+      <div class="mt-3 flex-1 break-words text-xs leading-relaxed text-slate-400">${bodyContent}</div>
+      <div class="mt-3 flex items-center justify-between gap-2 border-t border-line pt-3">
+        <span class="text-[11px] text-slate-500">${result ? timeAgo(result.scrapedAt) : ''}</span>
+        <div class="flex items-center gap-1.5">
+          <button class="card-action-btn card-scan-btn" data-placa="${placaSafe}" type="button" title="Escanear" aria-label="Escanear ${placaSafe}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+          <button class="card-action-btn card-anm-btn" data-placa="${placaSafe}" type="button" title="Ver en ANM" aria-label="Ver ${placaSafe} en ANM">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          </button>
+        </div>
+      </div>
+    </article>
   `;
 }
 
@@ -749,7 +785,7 @@ function renderTitlesList() {
   if (aCount) aCount.textContent = aplicacionesCount;
   
   if (filteredList.length === 0) {
-    list.innerHTML = `<p style="color:var(--text-secondary); text-align:center; padding: 2rem;">No hay ${state.currentTitlesTab === 'titulos' ? 'títulos' : 'aplicaciones'} para mostrar.</p>`;
+    list.innerHTML = `<p class="rounded-xl border border-dashed border-line px-4 py-8 text-center text-sm text-slate-500">No hay ${state.currentTitlesTab === 'titulos' ? 'títulos' : 'aplicaciones'} para mostrar.</p>`;
     return;
   }
   
@@ -758,33 +794,38 @@ function renderTitlesList() {
     const tipo = result?.tipo || 'Título';
     const titular = result?.titular || '';
     const mineral = (result?.mineral || '').toLowerCase();
-    
-    let borderStyle = '';
-    if (mineral.includes('oro')) borderStyle = 'border-left: 4px solid #fbbf24;';
-    else if (mineral.includes('esmeralda')) borderStyle = 'border-left: 4px solid #10b981;';
+    const titleSafe = escapeHtml(title);
+    const tipoSafe = escapeHtml(tipo);
+    const titularSafe = escapeHtml(titular);
+    const isOro = mineral.includes('oro');
+    const isEsmeralda = mineral.includes('esmeralda');
+    const isOtros = !isOro && !isEsmeralda && Boolean(mineral);
+    const mineralClass = isOro ? 'mineral-gold' : isEsmeralda ? 'mineral-emerald' : '';
     
     return `
-    <div class="title-item" style="${borderStyle}">
-      <div style="display:flex; flex-direction:column; gap:0.2rem;">
-        <div style="display:flex; align-items:center; gap:0.5rem;">
-          <span class="title-item-name">${title}</span>
-          <button class="toggle-tipo-btn" data-placa="${title}" data-tipo="${tipo}" title="Cambiar a ${tipo.toLowerCase() === 'aplicación' ? 'Título' : 'Aplicación'}" style="font-size:0.65rem; padding:0.15rem 0.4rem; background:var(--surface-light); border-radius:10px; color:var(--text-secondary); border:1px solid transparent; cursor:pointer; font-weight:600; text-transform:uppercase; transition:all 0.2s;" onmouseover="this.style.borderColor='var(--text-secondary)'" onmouseout="this.style.borderColor='transparent'">
-            ${tipo} 🔄
+    <div class="title-item ${mineralClass}">
+      <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-mono text-sm font-semibold text-slate-100">${titleSafe}</span>
+          <button class="toggle-tipo-btn" data-placa="${titleSafe}" data-tipo="${tipoSafe}" type="button" title="Cambiar a ${tipo.toLowerCase() === 'aplicación' ? 'Título' : 'Aplicación'}">
+            ${tipoSafe} 🔄
           </button>
         </div>
-        ${titular ? `<span style="font-size:0.8rem; color:var(--text-secondary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:400px;" title="${titular}">${titular}</span>` : ''}
+        ${titular ? `<p class="mt-1 truncate text-xs text-slate-400" title="${titularSafe}">${titularSafe}</p>` : ''}
       </div>
-      <div class="title-item-actions">
-        <div class="mineral-assign-group" style="display:flex; gap:0.25rem; margin-right: 0.5rem; align-items:center;">
-          <span style="font-size:0.6rem; color:var(--text-secondary); text-transform:uppercase;">Grupo:</span>
-          <button class="assign-min-btn" data-placa="${title}" data-mineral="oro" style="font-size:0.65rem; padding:0.15rem 0.4rem; border-radius:4px; border:1px solid #fbbf24; background:${mineral.includes('oro')?'#fbbf24':'transparent'}; color:${mineral.includes('oro')?'#000':'#fbbf24'}; cursor:pointer; font-weight:600;" title="Asignar a Oro">Oro</button>
-          <button class="assign-min-btn" data-placa="${title}" data-mineral="esmeralda" style="font-size:0.65rem; padding:0.15rem 0.4rem; border-radius:4px; border:1px solid #10b981; background:${mineral.includes('esmeralda')?'#10b981':'transparent'}; color:${mineral.includes('esmeralda')?'#000':'#10b981'}; cursor:pointer; font-weight:600;" title="Asignar a Esmeraldas">Esm</button>
-          <button class="assign-min-btn" data-placa="${title}" data-mineral="otros" style="font-size:0.65rem; padding:0.15rem 0.4rem; border-radius:4px; border:1px solid var(--text-secondary); background:${(!mineral.includes('oro')&&!mineral.includes('esmeralda')&&mineral)?'var(--text-secondary)':'transparent'}; color:${(!mineral.includes('oro')&&!mineral.includes('esmeralda')&&mineral)?'#000':'var(--text-secondary)'}; cursor:pointer; font-weight:600;" title="Asignar a Otros">Otr</button>
+      <div class="flex flex-wrap items-center gap-2 sm:shrink-0 sm:justify-end">
+        <div class="flex flex-wrap items-center gap-1">
+          <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Grupo:</span>
+          <button class="assign-min-btn inline-flex min-h-9 cursor-pointer items-center justify-center rounded-lg border px-2.5 text-[11px] font-semibold transition sm:min-h-0 sm:rounded-md sm:px-1.5 sm:py-0.5 sm:text-[10px] ${isOro ? 'border-amber-400 bg-amber-400 text-black' : 'border-amber-400/50 bg-transparent text-amber-300 hover:bg-amber-400/10'}" data-placa="${titleSafe}" data-mineral="oro" type="button" title="Asignar a Oro">Oro</button>
+          <button class="assign-min-btn inline-flex min-h-9 cursor-pointer items-center justify-center rounded-lg border px-2.5 text-[11px] font-semibold transition sm:min-h-0 sm:rounded-md sm:px-1.5 sm:py-0.5 sm:text-[10px] ${isEsmeralda ? 'border-emerald-400 bg-emerald-400 text-black' : 'border-emerald-400/50 bg-transparent text-emerald-300 hover:bg-emerald-400/10'}" data-placa="${titleSafe}" data-mineral="esmeralda" type="button" title="Asignar a Esmeraldas">Esm</button>
+          <button class="assign-min-btn inline-flex min-h-9 cursor-pointer items-center justify-center rounded-lg border px-2.5 text-[11px] font-semibold transition sm:min-h-0 sm:rounded-md sm:px-1.5 sm:py-0.5 sm:text-[10px] ${isOtros ? 'border-slate-300 bg-slate-300 text-black' : 'border-slate-500/50 bg-transparent text-slate-400 hover:bg-white/5'}" data-placa="${titleSafe}" data-mineral="otros" type="button" title="Asignar a Otros">Otr</button>
         </div>
-        <button class="card-action-btn card-scan-btn" data-placa="${title}" title="Escanear">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-        </button>
-        <button class="delete-btn" data-placa="${title}" title="Eliminar">✕</button>
+        <div class="ml-auto flex items-center gap-1.5 sm:ml-0">
+          <button class="card-action-btn card-scan-btn" data-placa="${titleSafe}" type="button" title="Escanear" aria-label="Escanear ${titleSafe}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+          <button class="delete-btn" data-placa="${titleSafe}" type="button" title="Eliminar" aria-label="Eliminar ${titleSafe}">✕</button>
+        </div>
       </div>
     </div>
     `;
@@ -801,11 +842,13 @@ function renderTitlesList() {
   list.querySelectorAll('.card-scan-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
       const placa = btn.dataset.placa;
+      btn.disabled = true;
       showToast(`Escaneando ${placa}...`, 'info');
       await scrapeTitle(placa);
       renderTitlesGrid();
       updateStats();
       renderNotifications();
+      renderTitlesList();
       showToast(`${placa} escaneado`, 'success');
     });
   });
@@ -891,17 +934,17 @@ function renderNotifications() {
   
   if (finalNotifications.length === 0) {
     list.innerHTML = `
-      <div class="empty-state">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="empty-icon"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-        <p>No hay notificaciones detectadas. Escanea tus títulos para verificar.</p>
+      <div class="rounded-2xl border border-dashed border-line px-4 py-12 text-center text-slate-500">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="mx-auto mb-3 h-12 w-12 opacity-30" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        <p class="text-sm">No hay notificaciones detectadas. Escanea tus títulos para verificar.</p>
       </div>
     `;
     return;
   }
-  list.innerHTML = finalNotifications.map((notif, idx) => {
+  list.innerHTML = finalNotifications.map((notif) => {
     const content = notif.content || Object.entries(notif)
       .filter(([k]) => !k.includes('_url') && !k.includes('_link') && k !== 'placa' && k !== 'scrapedAt' && k !== 'links' && k !== 'Resumen (Resuelve)' && k !== 'isNew' && k !== 'firstSeenAt')
-      .map(([k, v]) => `<strong>${k}:</strong> ${v}`)
+      .map(([k, v]) => `<strong>${escapeHtml(k)}:</strong> ${escapeHtml(v)}`)
       .join('<br>');
     
     const links = [];
@@ -918,49 +961,50 @@ function renderNotifications() {
     // Generate a summary/recommendation
     const summaryData = generateSummary(notif);
     const summary = summaryData.html;
-    let summaryStyle = 'background:rgba(251,191,36,0.1); border-left:3px solid var(--accent-orange);';
-    if (summaryData.type === 'info') summaryStyle = 'background:rgba(59,130,246,0.1); border-left:3px solid var(--accent-blue);';
-    if (summaryData.type === 'urgent') summaryStyle = 'background:rgba(239,68,68,0.1); border-left:3px solid var(--accent-red);';
+    let summaryClass = 'border-orange-500 bg-amber-400/10';
+    if (summaryData.type === 'info') summaryClass = 'border-blue-500 bg-blue-500/10';
+    if (summaryData.type === 'urgent') summaryClass = 'border-red-500 bg-red-500/10';
     
     const notifId = getNotificationId(notif);
     const isResolved = state.resolvedNotifications.has(notifId);
+    const placaSafe = escapeHtml(notif.placa);
     
     return `
-      <div class="notification-item ${isResolved ? 'resolved-notif' : ''}" style="${isResolved ? 'opacity:0.6; filter:grayscale(1);' : ''}">
-        <div class="notification-item-header" style="${isResolved ? 'text-decoration:line-through;' : ''}">
-          <div style="display:flex; align-items:center; gap:0.5rem;">
-            <span class="notification-placa">${notif.placa}</span>
-            ${notif.isNew && !isResolved ? `<span style="font-size:0.65rem; background:var(--accent-red); color:white; padding:0.15rem 0.4rem; border-radius:10px; font-weight:bold; animation: pulse 2s infinite;">NUEVA${notif.firstSeenAt ? ' (' + timeAgo(notif.firstSeenAt) + ')' : ''}</span>` : ''}
+      <article class="notification-item ${isResolved ? 'resolved-notif' : ''}">
+        <div class="flex flex-wrap items-center justify-between gap-2 ${isResolved ? 'line-through' : ''}">
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <span class="notification-placa">${placaSafe}</span>
+            ${notif.isNew && !isResolved ? `<span class="inline-flex items-center rounded-full bg-danger px-2 py-0.5 text-[10px] font-bold leading-tight text-white animate-badge-pulse">NUEVA${notif.firstSeenAt ? ' (' + timeAgo(notif.firstSeenAt) + ')' : ''}</span>` : ''}
           </div>
-          <span class="notification-date">${formatDate(notif.scrapedAt)}</span>
+          <span class="shrink-0 text-[11px] text-slate-500">${formatDate(notif.scrapedAt)}</span>
         </div>
-        <div class="notification-content" style="${isResolved ? 'text-decoration:line-through;' : ''}">${content}</div>
+        <div class="mt-2.5 break-words text-sm leading-relaxed text-slate-300 ${isResolved ? 'line-through opacity-70' : ''}">${content}</div>
         ${links.length > 0 ? `
-          <div class="notification-links">
+          <div class="mt-3 flex flex-wrap gap-2">
             ${links.map(l => `
-              <a href="${l.url}" target="_blank" class="notification-link">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                ${l.text || 'Descargar'}
+              <a href="${escapeHtml(l.url)}" target="_blank" rel="noopener noreferrer" class="notification-link">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                ${escapeHtml(l.text || 'Descargar')}
               </a>
             `).join('')}
           </div>
         ` : ''}
-        <div style="display:flex; gap:0.5rem; margin-top:0.5rem;">
-          <a href="${ANM_NOTIFICATIONS_URL}?field_pla_tit_min_value=${encodeURIComponent(notif.placa)}" target="_blank" class="anm-link-btn">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          <a href="${ANM_NOTIFICATIONS_URL}?field_pla_tit_min_value=${encodeURIComponent(notif.placa)}" target="_blank" rel="noopener noreferrer" class="anm-link-btn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
             Ver en ANM
           </a>
-          <button class="resolve-btn" data-id="${notifId}" style="display:inline-flex; align-items:center; gap:0.25rem; padding:0.4rem 0.8rem; background:rgba(16,185,129,0.1); color:var(--accent-green); text-decoration:none; border-radius:4px; font-size:0.85rem; font-weight:600; border:1px solid rgba(16,185,129,0.2); cursor:pointer;">
+          <button class="resolve-btn" data-id="${escapeHtml(notifId)}" type="button">
             ${isResolved ? '✅ Marcar como pendiente' : '✅ Marcar como resuelto'}
           </button>
         </div>
         ${summary ? `
-          <div class="notification-summary" style="${summaryStyle} margin-top:1rem; padding:0.75rem; border-radius:4px; font-size:0.85rem; color:var(--text);">
-            <h5 style="margin:0 0 0.5rem 0; font-size:0.8rem; text-transform:uppercase; opacity:0.8;">📋 Análisis</h5>
-            <p style="margin:0;">${summary}</p>
+          <div class="mt-3 break-words rounded-xl border-l-[3px] p-3 text-xs leading-relaxed text-slate-200 ${summaryClass}">
+            <h5 class="mb-1.5 text-[11px] font-semibold uppercase tracking-wide opacity-80">📋 Análisis</h5>
+            <div>${summary}</div>
           </div>
         ` : ''}
-      </div>
+      </article>
     `;
   }).join('');
   
@@ -1159,7 +1203,7 @@ function showTitleDetail(placa) {
   let content = `
     <div class="modal-section">
       <h4>Información del Título</h4>
-      <p class="mono" style="font-size:1.3rem; color:var(--accent-amber); font-weight:700">${placa}</p>
+      <p class="break-all font-mono text-xl font-bold text-amber-400">${escapeHtml(placa)}</p>
     </div>
   `;
   
@@ -1168,7 +1212,7 @@ function showTitleDetail(placa) {
       <div class="modal-section">
         <h4>Estado del Escaneo</h4>
         <p>Último escaneo: ${formatDate(result.scrapedAt)}</p>
-        <p>Notificaciones: ${result.hasNotifications ? `<span style="color:var(--accent-red);font-weight:600">⚠️ ${result.notifications?.length || 0} encontrada(s)</span>` : '<span style="color:var(--accent-green)">✅ Sin notificaciones</span>'}</p>
+        <p>Notificaciones: ${result.hasNotifications ? `<span class="font-semibold text-red-400">⚠️ ${result.notifications?.length || 0} encontrada(s)</span>` : '<span class="text-green-400">✅ Sin notificaciones</span>'}</p>
       </div>
     `;
     
@@ -1179,10 +1223,10 @@ function showTitleDetail(placa) {
       const nuevosCount = result.notifications.filter(n => n.isNew && !state.resolvedNotifications.has(getNotificationId({ ...n, placa }))).length;
 
       content += `
-        <div class="modal-section" style="display:flex; gap:1rem; margin-bottom:1rem; background:var(--surface-light); padding:1rem; border-radius:8px;">
-          <div style="display:flex; align-items:center; gap:0.5rem; font-weight:bold; color:var(--accent-red);">🔴 Pendientes: ${pendientesCount}</div>
-          <div style="display:flex; align-items:center; gap:0.5rem; font-weight:bold; color:var(--accent-amber);">🟡 Nuevos: ${nuevosCount}</div>
-          <div style="display:flex; align-items:center; gap:0.5rem; font-weight:bold; color:var(--accent-green);">🟢 Resueltos: ${resueltosCount}</div>
+        <div class="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-line bg-white/[0.03] px-3 py-2.5 text-xs font-semibold">
+          <span class="inline-flex items-center gap-1.5 text-red-400">🔴 Pendientes: ${pendientesCount}</span>
+          <span class="inline-flex items-center gap-1.5 text-amber-400">🟡 Nuevos: ${nuevosCount}</span>
+          <span class="inline-flex items-center gap-1.5 text-green-400">🟢 Resueltos: ${resueltosCount}</span>
         </div>
         <div class="modal-section">
           <h4>Notificaciones Detectadas</h4>
@@ -1198,7 +1242,7 @@ function showTitleDetail(placa) {
           }).map(n => {
             const text = n.content || Object.entries(n)
               .filter(([k]) => !k.includes('_url') && !k.includes('_link') && k !== 'links')
-              .map(([k, v]) => `<strong>${k}:</strong> ${v}`)
+              .map(([k, v]) => `<strong>${escapeHtml(k)}:</strong> ${escapeHtml(v)}`)
               .join('<br>');
               
             // Extract links for this specific notification
@@ -1209,49 +1253,41 @@ function showTitleDetail(placa) {
               }
             });
             if (n.links) n.links.forEach(l => nLinks.push(l));
-              
-              const notifId = getNotificationId({ ...n, placa });
-              const isResolved = state.resolvedNotifications.has(notifId);
-              
-              let block = `<div class="notification-item-block" style="padding:1rem; background:rgba(239,68,68,0.05); border-radius:8px; margin-bottom:1rem; border-left: 4px solid var(--accent-amber); transition: all 0.3s ease; ${isResolved ? 'opacity:0.5; filter:grayscale(1); border-left-color:var(--text-secondary);' : ''}">`;
-              block += `<div style="font-size:0.9rem; color:var(--text-secondary); line-height:1.6; margin-bottom: 0.75rem; transition: all 0.3s ease; ${isResolved ? 'text-decoration:line-through;' : ''}">${text}</div>`;
-              
-              if (nLinks.length > 0) {
-              block += `<div style="display:flex; flex-wrap:wrap; gap:0.5rem; margin-top:0.5rem;">`;
-              nLinks.forEach(l => {
-                block += `
-                  <a href="${l.url}" target="_blank" style="display:inline-flex; align-items:center; gap:0.25rem; padding:0.4rem 0.8rem; background:rgba(245,158,11,0.1); color:var(--accent-amber); text-decoration:none; border-radius:4px; font-size:0.85rem; font-weight:600; border:1px solid rgba(245,158,11,0.2); transition:all 0.2s;">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                    Descargar ${l.text || 'Documento'}
-                  </a>
-                `;
-              });
-              
-              block += `
-                <button class="resolve-btn-modal" data-id="${notifId}" data-placa="${placa}" style="display:inline-flex; align-items:center; gap:0.25rem; padding:0.4rem 0.8rem; background:rgba(16,185,129,0.1); color:var(--accent-green); text-decoration:none; border-radius:4px; font-size:0.85rem; font-weight:600; border:1px solid rgba(16,185,129,0.2); cursor:pointer;">
-                  ${isResolved ? '✅ Marcar como pendiente' : '✅ Marcar como resuelto'}
-                </button>
-              </div>`;
-              }
-              // Generate summary for this specific notification
-              const summaryData = generateSummary(n);
-              let summaryStyle = 'background:rgba(251,191,36,0.1); border-left:3px solid var(--accent-orange);';
-              if (summaryData.type === 'info') summaryStyle = 'background:rgba(59,130,246,0.1); border-left:3px solid var(--accent-blue);';
-              if (summaryData.type === 'urgent') summaryStyle = 'background:rgba(239,68,68,0.1); border-left:3px solid var(--accent-red);';
-              
-              block += `
-                <div style="${summaryStyle} margin-top:1rem; padding:0.75rem; border-radius:4px; font-size:0.85rem; color:var(--text); transition: all 0.3s ease; ${isResolved ? 'opacity:0.5; filter:grayscale(1);' : ''}">
-                  <h5 style="margin:0 0 0.5rem 0; font-size:0.8rem; text-transform:uppercase; opacity:0.8;">📋 Análisis / Qué hacer</h5>
-                  <p style="margin:0;">${summaryData.html}</p>
+            
+            const notifId = getNotificationId({ ...n, placa });
+            const isResolved = state.resolvedNotifications.has(notifId);
+            
+            const linksHtml = nLinks.map(l => `
+              <a href="${escapeHtml(l.url)}" target="_blank" rel="noopener noreferrer" class="notification-link">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                Descargar ${escapeHtml(l.text || 'Documento')}
+              </a>
+            `).join('');
+
+            const summaryData = generateSummary(n);
+            let summaryClass = 'border-orange-500 bg-amber-400/10';
+            if (summaryData.type === 'info') summaryClass = 'border-blue-500 bg-blue-500/10';
+            if (summaryData.type === 'urgent') summaryClass = 'border-red-500 bg-red-500/10';
+
+            return `
+              <div class="notification-item-block mb-3 rounded-xl border-l-4 border-amber-500 bg-red-500/5 p-3 transition ${isResolved ? 'opacity-60 grayscale' : ''}">
+                <div class="break-words text-xs leading-relaxed text-slate-300 ${isResolved ? 'line-through' : ''}">${text}</div>
+                <div class="mt-2.5 flex flex-wrap items-center gap-2">
+                  ${linksHtml}
+                  <button class="resolve-btn-modal" data-id="${escapeHtml(notifId)}" data-placa="${escapeHtml(placa)}" type="button">
+                    ${isResolved ? '✅ Marcar como pendiente' : '✅ Marcar como resuelto'}
+                  </button>
                 </div>
-              `;
-              
-              block += `</div>`;
-              return block;
-            }).join('')}
-          </div>
-        `;
-      }
+                <div class="mt-3 break-words rounded-lg border-l-[3px] p-3 text-xs leading-relaxed text-slate-200 ${summaryClass} ${isResolved ? 'opacity-60 grayscale' : ''}">
+                  <h5 class="mb-1.5 text-[11px] font-semibold uppercase tracking-wide opacity-80">📋 Análisis / Qué hacer</h5>
+                  <div>${summaryData.html}</div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
     
     if (result.error) {
       content += `
@@ -1308,6 +1344,12 @@ function showTitleDetail(placa) {
   });
   
   modal.style.display = 'flex';
+  syncBodyScrollLock();
+}
+
+function closeTitleDetail() {
+  document.getElementById('detail-modal').style.display = 'none';
+  syncBodyScrollLock();
 }
 
 // ═══════════════════════════════════════
@@ -1360,10 +1402,12 @@ async function removeTitle(placa) {
 
 function showProgress() {
   document.getElementById('progress-overlay').style.display = 'flex';
+  syncBodyScrollLock();
 }
 
 function hideProgress() {
   document.getElementById('progress-overlay').style.display = 'none';
+  syncBodyScrollLock();
 }
 
 function updateProgressUI(currentTitle) {
@@ -1401,6 +1445,52 @@ function updateLastScan() {
 // Navigation
 // ═══════════════════════════════════════
 
+const mobileLayoutQuery = window.matchMedia(MOBILE_QUERY);
+
+function isMobileLayout() {
+  return mobileLayoutQuery.matches;
+}
+
+function setSidebarOpen(open) {
+  const sidebar = document.getElementById('sidebar');
+  const backdrop = document.getElementById('sidebar-backdrop');
+  const toggle = document.getElementById('menu-toggle');
+  if (!sidebar) return;
+
+  const shouldOpen = Boolean(open) && isMobileLayout();
+  sidebar.classList.toggle('open', shouldOpen);
+  backdrop?.classList.toggle('open', shouldOpen);
+  toggle?.setAttribute('aria-expanded', String(shouldOpen));
+  toggle?.setAttribute('aria-label', shouldOpen ? 'Cerrar menú' : 'Abrir menú');
+  syncBodyScrollLock();
+}
+
+function setSidebarCollapsed(collapsed) {
+  const sidebar = document.getElementById('sidebar');
+  const toggle = document.getElementById('menu-toggle');
+  sidebar?.classList.toggle('collapsed', collapsed);
+  document.getElementById('main-app')?.classList.toggle('sidebar-collapsed', collapsed);
+  if (!isMobileLayout()) {
+    toggle?.setAttribute('aria-expanded', String(!collapsed));
+    toggle?.setAttribute('aria-label', collapsed ? 'Mostrar menú' : 'Ocultar menú');
+  }
+  try {
+    localStorage.setItem('anna_sidebar_collapsed', collapsed ? '1' : '0');
+  } catch {
+    // localStorage no disponible (modo privado)
+  }
+}
+
+function toggleSidebar() {
+  if (isMobileLayout()) {
+    const sidebar = document.getElementById('sidebar');
+    setSidebarOpen(!sidebar?.classList.contains('open'));
+    return;
+  }
+  const sidebar = document.getElementById('sidebar');
+  setSidebarCollapsed(!sidebar?.classList.contains('collapsed'));
+}
+
 function switchView(viewName) {
   state.currentView = viewName;
   
@@ -1427,8 +1517,9 @@ function switchView(viewName) {
   if (viewName === 'titles') renderTitlesList();
   if (viewName === 'notifications') renderNotifications();
   
-  // Close sidebar on mobile
-  document.getElementById('sidebar').classList.remove('open');
+  // Close sidebar on mobile and volver arriba
+  setSidebarOpen(false);
+  window.scrollTo(0, 0);
 }
 
 // ═══════════════════════════════════════
@@ -1479,6 +1570,12 @@ async function init() {
     document.getElementById('main-app').classList.remove('hidden');
   }, 600);
   
+  // Restore desktop sidebar state
+  if (!isMobileLayout()) {
+    const collapsed = localStorage.getItem('anna_sidebar_collapsed') === '1';
+    setSidebarCollapsed(collapsed);
+  }
+
   // Bind events
   bindEvents();
 }
@@ -1491,9 +1588,16 @@ function bindEvents() {
     });
   });
   
-  // Mobile menu toggle
-  document.getElementById('menu-toggle').addEventListener('click', () => {
-    document.getElementById('sidebar').classList.toggle('open');
+  // Sidebar: drawer en móvil, colapsable en escritorio
+  document.getElementById('menu-toggle')?.addEventListener('click', toggleSidebar);
+  document.getElementById('sidebar-close')?.addEventListener('click', () => setSidebarOpen(false));
+  document.getElementById('sidebar-backdrop')?.addEventListener('click', () => setSidebarOpen(false));
+  mobileLayoutQuery.addEventListener?.('change', () => {
+    setSidebarOpen(false);
+    if (!isMobileLayout()) {
+      const collapsed = localStorage.getItem('anna_sidebar_collapsed') === '1';
+      setSidebarCollapsed(collapsed);
+    }
   });
   
   // Scan all
@@ -1504,40 +1608,43 @@ function bindEvents() {
   document.getElementById('progress-cancel').addEventListener('click', cancelScan);
   
   // Quick search
-  document.getElementById('quick-search-btn').addEventListener('click', () => {
+  const toggleQuickSearch = (forceOpen) => {
     const panel = document.getElementById('quick-search-panel');
-    panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
-    if (panel.style.display === 'block') {
-      document.getElementById('quick-search-input').focus();
+    const input = document.getElementById('quick-search-input');
+    if (!panel) return;
+    const willOpen = forceOpen ?? panel.classList.contains('hidden');
+    panel.classList.toggle('hidden', !willOpen);
+    if (willOpen) {
+      input?.focus();
+    } else if (input && input.value) {
+      input.value = '';
+      renderTitlesGrid();
     }
+  };
+
+  document.getElementById('quick-search-btn').addEventListener('click', () => {
+    toggleQuickSearch();
   });
   
-  document.getElementById('quick-search-close').addEventListener('click', () => {
-    document.getElementById('quick-search-panel').style.display = 'none';
-    document.getElementById('quick-search-input').value = '';
-    document.getElementById('filter-etapa').value = '';
-    document.getElementById('filter-clasi').value = '';
-    document.getElementById('filter-tipo').value = '';
-    renderTitlesGrid();
+  document.getElementById('quick-search-close')?.addEventListener('click', () => {
+    const panel = document.getElementById('quick-search-panel');
+    if (panel) panel.classList.add('hidden');
+    const input = document.getElementById('quick-search-input');
+    const hadValue = Boolean(input?.value);
+    if (input) input.value = '';
+    if (hadValue) renderTitlesGrid();
   });
   
   document.getElementById('quick-search-input').addEventListener('input', () => {
     renderTitlesGrid();
   });
   
-  document.querySelectorAll('.filter-dropdown').forEach(dropdown => {
-    dropdown.addEventListener('change', () => {
-      renderTitlesGrid();
-    });
-  });
-  
   document.querySelectorAll('.dash-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
-      const type = e.target.dataset.filterType;
-      // Remove active from all buttons of same type
+      const current = e.currentTarget;
+      const type = current.dataset.filterType;
       document.querySelectorAll(`.dash-btn[data-filter-type="${type}"]`).forEach(b => b.classList.remove('active'));
-      // Add active to clicked
-      e.target.classList.add('active');
+      current.classList.add('active');
       renderTitlesGrid();
     });
   });
@@ -1708,13 +1815,11 @@ function bindEvents() {
   }
   
   // Modal close
-  document.getElementById('modal-close').addEventListener('click', () => {
-    document.getElementById('detail-modal').style.display = 'none';
-  });
+  document.getElementById('modal-close').addEventListener('click', closeTitleDetail);
   
   document.getElementById('detail-modal').addEventListener('click', (e) => {
     if (e.target === document.getElementById('detail-modal')) {
-      document.getElementById('detail-modal').style.display = 'none';
+      closeTitleDetail();
     }
   });
   
@@ -1735,15 +1840,30 @@ function bindEvents() {
   // Keyboard shortcuts
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      document.getElementById('detail-modal').style.display = 'none';
-      document.getElementById('quick-search-panel').style.display = 'none';
+      closeTitleDetail();
+      setSidebarOpen(false);
+      const panel = document.getElementById('quick-search-panel');
+      if (panel && !panel.classList.contains('hidden')) {
+        panel.classList.add('hidden');
+        const input = document.getElementById('quick-search-input');
+        if (input && input.value) {
+          input.value = '';
+          renderTitlesGrid();
+        }
+      }
     }
     if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
       e.preventDefault();
       const panel = document.getElementById('quick-search-panel');
-      panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
-      if (panel.style.display === 'block') {
-        document.getElementById('quick-search-input').focus();
+      const input = document.getElementById('quick-search-input');
+      if (!panel) return;
+      const willOpen = panel.classList.contains('hidden');
+      panel.classList.toggle('hidden', !willOpen);
+      if (willOpen) {
+        input?.focus();
+      } else if (input && input.value) {
+        input.value = '';
+        renderTitlesGrid();
       }
     }
   });
@@ -1757,18 +1877,13 @@ state.currentMineralFilter = 'todos';
 state.notifYearFilter = '';
 
 document.addEventListener('DOMContentLoaded', () => {
-  // Sidebar Toggle
-  document.getElementById('menu-toggle')?.addEventListener('click', () => {
-    document.getElementById('sidebar')?.classList.toggle('collapsed');
-    document.getElementById('main-app')?.classList.toggle('expanded');
-  });
-
   // Mineral Filter Tabs
   document.querySelectorAll('.subtab-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
+      const current = e.currentTarget;
       document.querySelectorAll('.subtab-btn').forEach(b => b.classList.remove('active'));
-      e.target.classList.add('active');
-      state.currentMineralFilter = e.target.dataset.mineral;
+      current.classList.add('active');
+      state.currentMineralFilter = current.dataset.mineral;
       renderTitlesList();
       renderTitlesGrid();
     });
