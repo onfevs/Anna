@@ -80,6 +80,52 @@ function getNotificationId(notif) {
   return `${placa}_${date}_${num}`.replace(/\s+/g, '_');
 }
 
+function getNotificationYear(notif, fallbackDate = '') {
+  const candidates = [
+    notif?.['Fecha de publicación'],
+    notif?.['Fecha'],
+    notif?.firstSeenAt,
+    fallbackDate || notif?.scrapedAt
+  ];
+  for (const raw of candidates) {
+    if (raw === null || raw === undefined || raw === '') continue;
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      const isoYear = trimmed.match(/^(\d{4})[-/]/);
+      if (isoYear) return isoYear[1];
+      if (trimmed.length <= 40) {
+        const textYear = trimmed.match(/\b(?:19|20)\d{2}\b/);
+        if (textYear) return textYear[0];
+      }
+    }
+    const numeric = Number(raw);
+    if (Number.isFinite(numeric) && numeric > 1e11) {
+      return String(new Date(numeric).getFullYear());
+    }
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+      return String(parsed.getFullYear());
+    }
+  }
+  return '';
+}
+
+function notificationMatchesYear(notif, year, fallbackDate = '') {
+  if (!year) return true;
+  return getNotificationYear(notif, fallbackDate) === String(year);
+}
+
+/**
+ * Devuelve las notificaciones de un resultado filtradas por el año activo.
+ * El filtro de año es global (dashboard, notificaciones, contadores y modal).
+ */
+function getFilteredNotifications(result, placa, year = state.notifYearFilter) {
+  const list = Array.isArray(result?.notifications) ? result.notifications : [];
+  if (!year) return list;
+  const fallback = result?.scrapedAt || '';
+  return list.filter((notif) => notificationMatchesYear(notif, year, fallback));
+}
+
 function toggleResolveNotification(id) {
   if (state.resolvedNotifications.has(id)) {
     state.resolvedNotifications.delete(id);
@@ -360,11 +406,9 @@ async function clearCache() {
 // ═══════════════════════════════════════
 
 function getUnresolvedCount(result, placa) {
-  if (!result || !result.hasNotifications || !result.notifications) return 0;
-  const unresolved = result.notifications.filter(n => {
-    return !state.resolvedNotifications.has(getNotificationId({ ...n, placa }));
-  });
-  return unresolved.length;
+  if (!result || !result.hasNotifications) return 0;
+  const notifications = getFilteredNotifications(result, placa);
+  return notifications.filter((n) => !state.resolvedNotifications.has(getNotificationId({ ...n, placa }))).length;
 }
 
 function getAlertCount() {
@@ -386,7 +430,9 @@ function getTotalUnresolvedNotificationsCount() {
 function getCleanCount() {
   let count = 0;
   state.results.forEach((result, placa) => {
-    if (result && !result.error && getUnresolvedCount(result, placa) === 0) count++;
+    if (!result || result.error) return;
+    if (state.notifYearFilter && getFilteredNotifications(result, placa).length === 0) return;
+    if (getUnresolvedCount(result, placa) === 0) count++;
   });
   return count;
 }
@@ -401,9 +447,10 @@ function getResolvedPercentage() {
   let totalNotifs = 0;
   let resolvedNotifs = 0;
   state.results.forEach((result, placa) => {
-    if (result && result.hasNotifications && result.notifications) {
-      totalNotifs += result.notifications.length;
-      result.notifications.forEach(n => {
+    if (result && result.notifications) {
+      const notifications = getFilteredNotifications(result, placa);
+      totalNotifs += notifications.length;
+      notifications.forEach(n => {
         if (state.resolvedNotifications.has(getNotificationId({ ...n, placa }))) {
           resolvedNotifs++;
         }
@@ -488,7 +535,7 @@ function renderTitlesGrid() {
   
   const filterEtapa = document.querySelector('.dash-btn[data-filter-type="etapa"].active')?.dataset.value || '';
   const dashboardMineral = document.querySelector('.dash-btn[data-filter-type="mineral"].active')?.dataset.value || '';
-  const dashboardYear = document.querySelector('.dash-btn[data-filter-type="year"].active')?.dataset.value || '';
+  const dashboardYear = state.notifYearFilter;
   
   let filteredTitles = [...state.titles];
   
@@ -522,15 +569,9 @@ function renderTitlesGrid() {
     // Year filter (Dashboard)
     if (dashboardYear) {
       if (!r.notifications || r.notifications.length === 0) return false;
-      const hasNotificationInYear = r.notifications.some(n => {
-        const dateStr = n['Fecha de publicación'] || n['Fecha'] || r.scrapedAt || n.firstSeenAt;
-        if (!dateStr) return false;
-        const d = new Date(dateStr);
-        if (isNaN(d.getTime()) && !isNaN(Number(dateStr))) {
-          return new Date(Number(dateStr)).getFullYear().toString() === dashboardYear;
-        }
-        return d.getFullYear().toString() === dashboardYear;
-      });
+      const hasNotificationInYear = r.notifications.some(n =>
+        notificationMatchesYear(n, dashboardYear, r.scrapedAt)
+      );
       if (!hasNotificationInYear) return false;
     }
     
@@ -550,7 +591,8 @@ function renderTitlesGrid() {
     
     let dateA = 0;
     if (resultA && resultA.notifications) {
-      const unresolvedA = resultA.notifications.filter(n => !state.resolvedNotifications.has(getNotificationId({ ...n, placa: a })));
+      const unresolvedA = getFilteredNotifications(resultA, a)
+        .filter(n => !state.resolvedNotifications.has(getNotificationId({ ...n, placa: a })));
       if (unresolvedA.length > 0) {
         dateA = Math.max(...unresolvedA.map(n => {
           const d = new Date(n['Fecha de publicación'] || n['Fecha'] || resultA.scrapedAt || 0);
@@ -561,7 +603,8 @@ function renderTitlesGrid() {
     
     let dateB = 0;
     if (resultB && resultB.notifications) {
-      const unresolvedB = resultB.notifications.filter(n => !state.resolvedNotifications.has(getNotificationId({ ...n, placa: b })));
+      const unresolvedB = getFilteredNotifications(resultB, b)
+        .filter(n => !state.resolvedNotifications.has(getNotificationId({ ...n, placa: b })));
       if (unresolvedB.length > 0) {
         dateB = Math.max(...unresolvedB.map(n => {
           const d = new Date(n['Fecha de publicación'] || n['Fecha'] || resultB.scrapedAt || 0);
@@ -655,13 +698,14 @@ function renderTitleCard(placa, result) {
       bodyContent = `<span class="break-words text-slate-400">Error: ${escapeHtml(result.error)}</span>`;
     } else {
       const unresolvedCount = getUnresolvedCount(result, placa);
-      const totalCount = result.notifications ? result.notifications.length : 0;
+      const visibleNotifications = getFilteredNotifications(result, placa);
+      const totalCount = visibleNotifications.length;
 
       if (unresolvedCount > 0) {
         statusClass = 'status-alert';
         statusText = `${unresolvedCount} Alerta(s)`;
         cardClass = 'has-alerts';
-        showNewBadge = Boolean(result.notifications?.some(n => n.isNew));
+        showNewBadge = Boolean(visibleNotifications.some(n => n.isNew));
 
         bodyContent = `<span class="font-semibold text-red-300">⚠️ ${unresolvedCount} requerimiento(s) pendiente(s)</span>`;
         if (totalCount > unresolvedCount) {
@@ -900,7 +944,7 @@ function renderNotifications() {
   
   state.results.forEach((result, placa) => {
     if (result.hasNotifications && result.notifications) {
-      result.notifications.forEach(notif => {
+      getFilteredNotifications(result, placa).forEach(notif => {
         notifications.push({ placa, ...notif, scrapedAt: result.scrapedAt });
       });
     }
@@ -919,24 +963,16 @@ function renderNotifications() {
     return dateB - dateA;
   });
   
-  let finalNotifications = notifications;
-  if (state.notifYearFilter) {
-    finalNotifications = notifications.filter(notif => {
-      const dateStr = notif['Fecha de publicación'] || notif['Fecha'] || notif.scrapedAt || notif.firstSeenAt;
-      if (!dateStr) return false;
-      const date = new Date(dateStr);
-      if (isNaN(date.getTime()) && !isNaN(Number(dateStr))) {
-        return new Date(Number(dateStr)).getFullYear().toString() === state.notifYearFilter;
-      }
-      return date.getFullYear().toString() === state.notifYearFilter;
-    });
-  }
+  const finalNotifications = notifications;
   
   if (finalNotifications.length === 0) {
+    const emptyMessage = state.notifYearFilter
+      ? `No hay notificaciones del año ${escapeHtml(state.notifYearFilter)}.`
+      : 'No hay notificaciones detectadas. Escanea tus títulos para verificar.';
     list.innerHTML = `
       <div class="rounded-2xl border border-dashed border-line px-4 py-12 text-center text-slate-500">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="mx-auto mb-3 h-12 w-12 opacity-30" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-        <p class="text-sm">No hay notificaciones detectadas. Escanea tus títulos para verificar.</p>
+        <p class="text-sm">${emptyMessage}</p>
       </div>
     `;
     return;
@@ -948,10 +984,20 @@ function renderNotifications() {
       .join('<br>');
     
     const links = [];
+    const linkLabels = {
+      Documento_url: 'Documento (PDF)',
+      'Auto Parme (Directo)_url': 'Auto Parme (PDF)',
+      Auto_Masivo_url: 'Auto masivo (PDF)',
+      'Auto Masivo_url': 'Auto masivo (PDF)'
+    };
     // Collect all URLs from the notification
     Object.entries(notif).forEach(([k, v]) => {
       if ((k.includes('_url') || k.includes('_link')) && v) {
-        links.push({ text: k.replace('_url', '').replace('_link', ''), url: v });
+        links.push({
+          text: k.replace('_url', '').replace('_link', ''),
+          label: linkLabels[k] || k.replace('_url', '').replace('_link', ''),
+          url: v
+        });
       }
     });
     if (notif.links) {
@@ -984,7 +1030,7 @@ function renderNotifications() {
             ${links.map(l => `
               <a href="${escapeHtml(l.url)}" target="_blank" rel="noopener noreferrer" class="notification-link">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                ${escapeHtml(l.text || 'Descargar')}
+                ${escapeHtml(l.label || l.text || 'Descargar')}
               </a>
             `).join('')}
           </div>
@@ -1208,29 +1254,39 @@ function showTitleDetail(placa) {
   `;
   
   if (result) {
+    const allNotifications = Array.isArray(result.notifications) ? result.notifications : [];
+    const visibleNotifications = getFilteredNotifications(result, placa);
+    const yearLabel = state.notifYearFilter ? ` en ${escapeHtml(state.notifYearFilter)}` : '';
+    const notifStatus = allNotifications.length === 0
+      ? '<span class="text-green-400">✅ Sin notificaciones</span>'
+      : visibleNotifications.length === 0 && state.notifYearFilter
+        ? `<span class="font-semibold text-slate-400">Sin notificaciones${yearLabel}</span>`
+        : `<span class="font-semibold text-red-400">⚠️ ${visibleNotifications.length} encontrada(s)${yearLabel}</span>`;
+
     content += `
       <div class="modal-section">
         <h4>Estado del Escaneo</h4>
         <p>Último escaneo: ${formatDate(result.scrapedAt)}</p>
-        <p>Notificaciones: ${result.hasNotifications ? `<span class="font-semibold text-red-400">⚠️ ${result.notifications?.length || 0} encontrada(s)</span>` : '<span class="text-green-400">✅ Sin notificaciones</span>'}</p>
+        <p>Notificaciones: ${notifStatus}</p>
       </div>
     `;
     
-    if (result.notifications && result.notifications.length > 0) {
-      const totalCount = result.notifications.length;
-      const resueltosCount = result.notifications.filter(n => state.resolvedNotifications.has(getNotificationId({ ...n, placa }))).length;
+    if (allNotifications.length > 0) {
+      const totalCount = visibleNotifications.length;
+      const resueltosCount = visibleNotifications.filter(n => state.resolvedNotifications.has(getNotificationId({ ...n, placa }))).length;
       const pendientesCount = totalCount - resueltosCount;
-      const nuevosCount = result.notifications.filter(n => n.isNew && !state.resolvedNotifications.has(getNotificationId({ ...n, placa }))).length;
+      const nuevosCount = visibleNotifications.filter(n => n.isNew && !state.resolvedNotifications.has(getNotificationId({ ...n, placa }))).length;
 
       content += `
+        ${totalCount > 0 ? `
         <div class="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-line bg-white/[0.03] px-3 py-2.5 text-xs font-semibold">
           <span class="inline-flex items-center gap-1.5 text-red-400">🔴 Pendientes: ${pendientesCount}</span>
           <span class="inline-flex items-center gap-1.5 text-amber-400">🟡 Nuevos: ${nuevosCount}</span>
           <span class="inline-flex items-center gap-1.5 text-green-400">🟢 Resueltos: ${resueltosCount}</span>
         </div>
         <div class="modal-section">
-          <h4>Notificaciones Detectadas</h4>
-          ${[...result.notifications].sort((a, b) => {
+          <h4>Notificaciones Detectadas${yearLabel}</h4>
+          ${[...visibleNotifications].sort((a, b) => {
             const idA = getNotificationId({ ...a, placa });
             const idB = getNotificationId({ ...b, placa });
             const resA = state.resolvedNotifications.has(idA) ? 1 : 0;
@@ -1247,9 +1303,18 @@ function showTitleDetail(placa) {
               
             // Extract links for this specific notification
             const nLinks = [];
+            const modalLinkLabels = {
+              Documento_url: 'Documento (PDF)',
+              'Auto Parme (Directo)_url': 'Auto Parme (PDF)',
+              'Auto Masivo_url': 'Auto masivo (PDF)'
+            };
             Object.entries(n).forEach(([k, v]) => {
               if ((k.includes('_url') || k.includes('_link')) && v) {
-                nLinks.push({ text: k.replace('_url', '').replace('_link', ''), url: v });
+                nLinks.push({
+                  text: k.replace('_url', '').replace('_link', ''),
+                  label: modalLinkLabels[k] || k.replace('_url', '').replace('_link', ''),
+                  url: v
+                });
               }
             });
             if (n.links) n.links.forEach(l => nLinks.push(l));
@@ -1260,7 +1325,7 @@ function showTitleDetail(placa) {
             const linksHtml = nLinks.map(l => `
               <a href="${escapeHtml(l.url)}" target="_blank" rel="noopener noreferrer" class="notification-link">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                Descargar ${escapeHtml(l.text || 'Documento')}
+                ${escapeHtml(l.label || l.text || 'Documento')}
               </a>
             `).join('');
 
@@ -1286,6 +1351,11 @@ function showTitleDetail(placa) {
             `;
           }).join('')}
         </div>
+        ` : `
+        <div class="mb-3 rounded-xl border border-dashed border-line px-4 py-6 text-center text-xs text-slate-500">
+          No hay notificaciones${yearLabel}. Hay ${allNotifications.length} notificación(es) en otros años; cambia el filtro de año para verlas.
+        </div>
+        `}
       `;
     }
     
@@ -1491,6 +1561,49 @@ function toggleSidebar() {
   setSidebarCollapsed(!sidebar?.classList.contains('collapsed'));
 }
 
+function syncYearFilterUi() {
+  document.querySelectorAll('.dash-btn[data-filter-type="year"]').forEach((btn) => {
+    btn.classList.toggle('active', (btn.dataset.value || '') === state.notifYearFilter);
+  });
+  const select = document.getElementById('filter-notif-year');
+  if (select) select.value = state.notifYearFilter;
+}
+
+function setYearFilter(year) {
+  const value = String(year || '');
+  state.notifYearFilter = value;
+  syncYearFilterUi();
+  renderTitlesGrid();
+  renderNotifications();
+  updateStats();
+}
+
+/**
+ * Controles críticos en delegación global: el menú hamburguesa funciona
+ * desde el primer instante y aunque init() todavía esté cargando datos.
+ */
+function bindCriticalControls() {
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+
+    if (target.closest('#menu-toggle')) {
+      event.preventDefault();
+      toggleSidebar();
+      return;
+    }
+    if (target.closest('#sidebar-close')) {
+      event.preventDefault();
+      setSidebarOpen(false);
+      return;
+    }
+    const backdrop = document.getElementById('sidebar-backdrop');
+    if (backdrop && (target === backdrop || target.closest('#sidebar-backdrop'))) {
+      setSidebarOpen(false);
+    }
+  });
+}
+
 function switchView(viewName) {
   state.currentView = viewName;
   
@@ -1527,6 +1640,10 @@ function switchView(viewName) {
 // ═══════════════════════════════════════
 
 async function init() {
+  // Vincular eventos desde el inicio: el menú móvil no debe depender de la carga de datos.
+  bindEvents();
+  syncYearFilterUi();
+
   const loadingStatus = document.getElementById('loading-status');
   
   // Step 1: Load titles
@@ -1555,9 +1672,14 @@ async function init() {
   if (lastScan) {
     document.getElementById('last-scan').innerHTML = `<span>Último escaneo: ${lastScan}</span>`;
   }
+
+  // Footer year
+  const footerYear = document.getElementById('footer-year');
+  if (footerYear) footerYear.textContent = new Date().getFullYear();
   
   // Initial renders
   renderTitlesGrid();
+  renderNotifications();
   updateStats();
   
   // Hide loading, show app
@@ -1575,9 +1697,6 @@ async function init() {
     const collapsed = localStorage.getItem('anna_sidebar_collapsed') === '1';
     setSidebarCollapsed(collapsed);
   }
-
-  // Bind events
-  bindEvents();
 }
 
 function bindEvents() {
@@ -1588,10 +1707,8 @@ function bindEvents() {
     });
   });
   
-  // Sidebar: drawer en móvil, colapsable en escritorio
-  document.getElementById('menu-toggle')?.addEventListener('click', toggleSidebar);
-  document.getElementById('sidebar-close')?.addEventListener('click', () => setSidebarOpen(false));
-  document.getElementById('sidebar-backdrop')?.addEventListener('click', () => setSidebarOpen(false));
+  // Sidebar: el toggle, cierre y backdrop se manejan por delegación global
+  // en bindCriticalControls() para que funcionen en táctil desde el primer toque.
   mobileLayoutQuery.addEventListener?.('change', () => {
     setSidebarOpen(false);
     if (!isMobileLayout()) {
@@ -1643,10 +1760,20 @@ function bindEvents() {
     btn.addEventListener('click', (e) => {
       const current = e.currentTarget;
       const type = current.dataset.filterType;
+      if (type === 'year') {
+        setYearFilter(current.dataset.value || '');
+        return;
+      }
       document.querySelectorAll(`.dash-btn[data-filter-type="${type}"]`).forEach(b => b.classList.remove('active'));
       current.classList.add('active');
       renderTitlesGrid();
     });
+  });
+
+  // El selector de año de Notificaciones y los botones de año del Dashboard
+  // comparten el mismo estado/filtro global.
+  document.getElementById('filter-notif-year')?.addEventListener('change', (e) => {
+    setYearFilter(e.target.value);
   });
   
   // Filter pills
@@ -1870,6 +1997,7 @@ function bindEvents() {
 }
 
 // Start the app
+bindCriticalControls();
 document.addEventListener('DOMContentLoaded', init);
 
 // Custom Initializations and Event Listeners
@@ -1917,10 +2045,6 @@ document.addEventListener('DOMContentLoaded', () => {
     downloadAnchorNode.remove();
   });
 
-  // Year Filter for Notifications
-  document.getElementById('filter-notif-year')?.addEventListener('change', (e) => {
-    state.notifYearFilter = e.target.value;
-    renderNotifications();
-  });
+  // Year Filter for Notifications (listener registrado en bindEvents)
 });
 

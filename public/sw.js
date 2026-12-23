@@ -1,12 +1,12 @@
 /* ANNA - Service Worker (app shell + runtime cache) */
-const CACHE_NAME = 'anna-shell-v2';
+const CACHE_NAME = 'anna-shell-v3';
 const APP_SHELL = [
   '/manifest.webmanifest',
-  '/favicon.svg',
-  '/icons/icon-192.png',
-  '/icons/icon-512.png',
-  '/icons/icon-maskable-512.png',
-  '/icons/apple-touch-icon.png',
+  '/favicon-v3.svg',
+  '/icons/anna-icon-192-v3.png',
+  '/icons/anna-icon-512-v3.png',
+  '/icons/anna-maskable-512-v3.png',
+  '/icons/apple-touch-icon-v3.png',
 ];
 
 async function precacheShell() {
