@@ -1,5 +1,5 @@
 /* ANNA - Service Worker (app shell + runtime cache) */
-const CACHE_NAME = 'anna-shell-v3';
+const CACHE_NAME = 'anna-shell-v4';
 const APP_SHELL = [
   '/manifest.webmanifest',
   '/favicon-v3.svg',
@@ -98,6 +98,22 @@ self.addEventListener('fetch', (event) => {
         .catch(() => cached);
 
       return cached || network;
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = event.notification.data?.url || '/';
+  event.waitUntil(
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      for (const client of windowClients) {
+        if ('focus' in client) {
+          client.navigate?.(targetUrl).catch(() => undefined);
+          return client.focus();
+        }
+      }
+      return clients.openWindow ? clients.openWindow(targetUrl) : undefined;
     })
   );
 });

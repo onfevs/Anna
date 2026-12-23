@@ -4,11 +4,23 @@
  */
 
 import { diccionario } from './diccionario.js';
-import { initPwa, syncBodyScrollLock } from './pwa.js';
+import {
+  initPwa,
+  syncBodyScrollLock,
+  notificationsSupported,
+  getNotificationState,
+  requestNotifications,
+  disableNotifications,
+  showAppNotification
+} from './pwa.js';
+import { icon, hydrateIcons } from './icons.js';
 
 const API_BASE = '/api';
 const ANM_NOTIFICATIONS_URL = 'https://www.anm.gov.co/notificaciones-por-avisos';
+const ANM_SIGM_URL = 'https://annamineria.anm.gov.co/sigm/';
 const MOBILE_QUERY = '(max-width: 767px)';
+const MAX_SCAN_HISTORY = 20;
+const PLACA_REGEX = /^[A-Z0-9][A-Z0-9-]{2,19}$/;
 
 // ═══════════════════════════════════════
 // State
@@ -22,18 +34,35 @@ const state = {
   currentTitlesTab: 'titulos',
   currentMineralFilter: 'todos',
   notifYearFilter: '',
+  notifMonthFilter: '',
+  dashboardMineral: '',
+  dashboardEtapa: '',
+  dashboardSearch: '',
+  notifSearch: '',
+  notifQuickFilter: 'all',
   isScanning: false,
+  scanCancelled: false,
+  scanningTitles: new Set(),
   scanProgress: { current: 0, total: 0 },
   abortController: null,
   resolvedNotifications: new Set(),
-  pinnedTitles: new Set()
+  pinnedTitles: new Set(),
+  scanHistory: [],
+  lastScanAt: '',
+  modalPlaca: null,
+  modalTab: 'summary',
+  confirmResolver: null
 };
 
-// Inicializa PWA (instalación, service worker) antes de que el navegador
-// dispare beforeinstallprompt.
+// Se hidrata la iconografía SVG y se inicializa la PWA antes de que el
+// navegador dispare beforeinstallprompt.
+hydrateIcons();
 initPwa();
 
-// Load persisted results from localStorage
+// ═══════════════════════════════════════
+// Persistencia local
+// ═══════════════════════════════════════
+
 function loadPersistedResults() {
   try {
     const saved = localStorage.getItem('anna_results');
@@ -43,15 +72,21 @@ function loadPersistedResults() {
         state.results.set(key, value);
       });
     }
-    
+
     const savedResolved = localStorage.getItem('anna_resolved');
     if (savedResolved) {
       state.resolvedNotifications = new Set(JSON.parse(savedResolved));
     }
-    
+
     const savedPinned = localStorage.getItem('anna_pinned');
     if (savedPinned) {
       state.pinnedTitles = new Set(JSON.parse(savedPinned));
+    }
+
+    const savedHistory = localStorage.getItem('anna_scan_history');
+    if (savedHistory) {
+      const parsedHistory = JSON.parse(savedHistory);
+      state.scanHistory = Array.isArray(parsedHistory) ? parsedHistory.slice(0, MAX_SCAN_HISTORY) : [];
     }
   } catch (e) {
     console.error('Error loading persisted results:', e);
@@ -72,8 +107,20 @@ function persistResults() {
   }
 }
 
+function persistScanHistory() {
+  try {
+    localStorage.setItem('anna_scan_history', JSON.stringify(state.scanHistory.slice(0, MAX_SCAN_HISTORY)));
+  } catch (e) {
+    console.error('Error persisting scan history:', e);
+  }
+}
+
+// ═══════════════════════════════════════
+// Utilidades de notificaciones y fechas
+// ═══════════════════════════════════════
+
 function getNotificationId(notif) {
-  // Create a unique ID for a notification based on its date and number
+  // ID único por placa + fecha + número
   const date = notif['Fecha de publicación'] || notif['Fecha'] || '';
   const num = notif['Número'] || notif['Numero'] || '';
   const placa = notif.placa || '';
@@ -119,28 +166,249 @@ function notificationMatchesYear(notif, year, fallbackDate = '') {
  * Devuelve las notificaciones de un resultado filtradas por el año activo.
  * El filtro de año es global (dashboard, notificaciones, contadores y modal).
  */
-function getFilteredNotifications(result, placa, year = state.notifYearFilter) {
+function getFilteredNotifications(result, placa, year = state.notifYearFilter, month = state.notifMonthFilter) {
   const list = Array.isArray(result?.notifications) ? result.notifications : [];
-  if (!year) return list;
   const fallback = result?.scrapedAt || '';
-  return list.filter((notif) => notificationMatchesYear(notif, year, fallback));
+  return list.filter((notif) => {
+    if (year && !notificationMatchesYear(notif, year, fallback)) return false;
+    if (month) {
+      const date = getNotificationDate(notif, fallback);
+      if (!date || String(date.getMonth() + 1).padStart(2, '0') !== String(month)) return false;
+    }
+    return true;
+  });
 }
 
-function toggleResolveNotification(id) {
-  if (state.resolvedNotifications.has(id)) {
-    state.resolvedNotifications.delete(id);
-  } else {
-    state.resolvedNotifications.add(id);
+function isMassNotification(notif) {
+  if (!notif) return false;
+  const tipo = String(notif['Tipo notificación'] || notif['Tipo notificacion'] || notif.tipo || '').toLowerCase();
+  if (tipo.includes('masivo')) return true;
+  if (notif['Auto Masivo_url'] || notif['Auto_Masivo_url']) return true;
+  const content = String(notif.content || notif['Resumen (Resuelve)'] || '').toLowerCase();
+  return content.includes('auto masivo');
+}
+
+function parseDateValue(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw;
+  if (typeof raw === 'number') {
+    // Segundos vs milisegundos
+    const ms = raw < 1e11 ? raw * 1000 : raw;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? null : d;
   }
-  persistResults();
-  renderTitlesGrid();
-  updateStats();
-  renderNotifications();
+  const str = String(raw).trim();
+  if (!str) return null;
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{1,2}:\d{2}/.test(str)) {
+    const full = new Date(str);
+    if (!Number.isNaN(full.getTime())) return full;
+  }
+  const iso = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (iso) {
+    return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+  }
+  const parsed = new Date(str);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function getNotificationDate(notif, fallbackDate = '') {
+  const candidates = [
+    notif['Fecha de publicación'],
+    notif['Fecha'],
+    notif.firstSeenAt,
+    fallbackDate || notif.scrapedAt
+  ];
+  for (const raw of candidates) {
+    const d = parseDateValue(raw);
+    if (d) return d;
+  }
+  return null;
+}
+
+function formatShortDate(raw) {
+  const d = parseDateValue(raw);
+  if (!d) return raw ? String(raw) : '—';
+  return d.toLocaleDateString('es-CO', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+function formatDateTime(raw) {
+  const d = parseDateValue(raw);
+  if (!d) return raw ? String(raw) : '—';
+  const hasTime = !/^\d{4}-\d{2}-\d{2}$/.test(String(raw || '').trim());
+  return d.toLocaleString('es-CO', hasTime
+    ? { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }
+    : { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+// Se conserva el nombre usado por el código existente.
+function formatDate(dateStr) {
+  return formatDateTime(dateStr);
+}
+
+function timeAgo(dateStr) {
+  const date = parseDateValue(dateStr);
+  if (!date) return '';
+  const diff = Date.now() - date.getTime();
+  if (diff < 0) return 'Ahora';
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return 'Ahora';
+  if (mins < 60) return `Hace ${mins} min`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `Hace ${hours} h`;
+  const days = Math.floor(hours / 24);
+  if (days === 1) return 'Ayer';
+  if (days < 30) return `Hace ${days} días`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `Hace ${months} ${months === 1 ? 'mes' : 'meses'}`;
+  const years = Math.floor(months / 12);
+  return `Hace ${years} ${years === 1 ? 'año' : 'años'}`;
+}
+
+function capitalize(text) {
+  const s = String(text || '');
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+}
+
+function getMonthGroupInfo(date) {
+  if (!date) {
+    return { key: 'sin-fecha', label: 'Sin fecha', timestamp: -Infinity };
+  }
+  const y = date.getFullYear();
+  const m = date.getMonth();
+  return {
+    key: `${y}-${String(m + 1).padStart(2, '0')}`,
+    label: capitalize(date.toLocaleDateString('es-CO', { month: 'long', year: 'numeric' })),
+    timestamp: new Date(y, m, 1).getTime()
+  };
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[char]));
+}
+
+// ═══════════════════════════════════════
+// Enlaces de notificaciones
+// ═══════════════════════════════════════
+
+function prettyLinkKey(key) {
+  return capitalize(String(key || '')
+    .replace(/_url$/i, '')
+    .replace(/_link$/i, '')
+    .replace(/_/g, ' ')
+    .trim());
+}
+
+function extractNotificationLinks(notif) {
+  const links = [];
+  const add = (url, label, shortLabel, kind, priority) => {
+    if (!url || links.some((l) => l.url === url)) return;
+    links.push({ url, label, shortLabel, kind, priority });
+  };
+
+  const massUrl = notif['Auto Masivo_url'] || notif['Auto_Masivo_url'] || notif['Auto masivo_url'] || '';
+  const directAutoUrl = notif['Auto Parme (Directo)_url'] || notif['Auto Parme (Directo)'] || '';
+  const estadoUrl = notif['Documento_url'] || notif['Documento_URL'] || '';
+
+  if (massUrl) add(massUrl, 'Abrir auto masivo (PDF)', 'Auto masivo (PDF)', 'mass', 1);
+  if (directAutoUrl) add(directAutoUrl, 'Abrir auto (PDF)', 'Auto directo (PDF)', 'auto', 2);
+  if (estadoUrl) {
+    const isSecondary = Boolean(massUrl || directAutoUrl);
+    add(
+      estadoUrl,
+      isSecondary ? 'Ver Estado' : 'Abrir documento (PDF)',
+      isSecondary ? 'Estado (PDF)' : 'Documento (PDF)',
+      isSecondary ? 'estado' : 'doc',
+      isSecondary ? 3 : 1
+    );
+  }
+
+  if (Array.isArray(notif.links)) {
+    notif.links.forEach((l) => {
+      if (l && l.url) add(l.url, l.label || l.text || 'Documento (PDF)', l.label || l.text || 'Documento (PDF)', 'other', 5);
+    });
+  }
+
+  Object.entries(notif).forEach(([key, value]) => {
+    if ((!key.includes('_url') && !key.includes('_link')) || !value || typeof value !== 'string') return;
+    if (['Documento_url', 'Documento_URL', 'Auto Parme (Directo)_url', 'Auto Masivo_url', 'Auto_Masivo_url', 'Auto masivo_url'].includes(key)) return;
+    add(value, prettyLinkKey(key), prettyLinkKey(key), 'other', 5);
+  });
+
+  links.sort((a, b) => (a.priority || 9) - (b.priority || 9));
+
+  const primary = links.find((l) => l.kind === 'mass')
+    || links.find((l) => l.kind === 'auto')
+    || links.find((l) => l.kind === 'doc')
+    || links[0]
+    || null;
+  const secondary = links.find((l) => l !== primary && ['estado', 'auto', 'doc'].includes(l.kind)) || null;
+
+  return { primary, secondary, all: links };
+}
+
+function renderNotificationLinksHtml(notif, { compact = false } = {}) {
+  const { primary, all } = extractNotificationLinks(notif);
+  if (!all.length) return '';
+  return all.map((l) => {
+    const isPrimary = primary && l.url === primary.url && l.kind === primary.kind;
+    const cls = isPrimary ? 'notification-link primary' : 'notification-link secondary';
+    const label = isPrimary ? primary.label : l.label;
+    return `
+      <a href="${escapeHtml(l.url)}" target="_blank" rel="noopener noreferrer" class="${cls}${compact ? ' !py-2' : ''}">
+        ${icon(isPrimary ? 'download' : 'external-link', 'h-3.5 w-3.5')}
+        ${escapeHtml(label)}
+      </a>
+    `;
+  }).join('');
 }
 
 // ═══════════════════════════════════════
 // API Calls
 // ═══════════════════════════════════════
+
+let newlyDiscovered = [];
+
+function toggleResolveNotification(id, options = {}) {
+  const { silent = false, refresh = true } = options;
+  const wasResolved = state.resolvedNotifications.has(id);
+  if (wasResolved) {
+    state.resolvedNotifications.delete(id);
+  } else {
+    state.resolvedNotifications.add(id);
+  }
+  persistResults();
+  if (refresh) refreshAfterDataChange();
+  if (!silent) {
+    const label = wasResolved ? 'Notificación marcada como pendiente' : 'Notificación marcada como resuelta';
+    showToast(label, wasResolved ? 'info' : 'success', {
+      actionLabel: 'Deshacer',
+      onAction: () => {
+        if (wasResolved) state.resolvedNotifications.add(id);
+        else state.resolvedNotifications.delete(id);
+        persistResults();
+        refreshAfterDataChange();
+      }
+    });
+  }
+  return !wasResolved;
+}
+
+function refreshAfterDataChange({ modal = true } = {}) {
+  renderTitlesGrid();
+  renderTitlesList();
+  renderNotifications();
+  updateStats();
+  renderAttentionPanel();
+  if (modal && state.modalPlaca && isOverlayVisible(document.getElementById('detail-modal'))) {
+    renderTitleDetail(state.modalPlaca, { preserveScroll: true });
+  }
+}
 
 async function fetchTitles() {
   let serverTitles = null;
@@ -153,13 +421,12 @@ async function fetchTitles() {
     serverTitles = Array.isArray(data.titles) ? data.titles : [];
   } catch (error) {
     console.error('Error fetching titles:', error);
-    // Use defaults from localStorage or hardcoded
     state.titles = loadDefaultTitles();
     return state.titles;
   }
 
-  // El backend puede ser efímero (p. ej. serverless); localStorage conserva
-  // los títulos editados por el usuario y se sincroniza de vuelta al servidor.
+  // El backend puede ser efímero (serverless); localStorage conserva los
+  // títulos editados por el usuario y se sincroniza de vuelta al servidor.
   let savedTitles = null;
   try {
     const saved = localStorage.getItem('anna_titles');
@@ -203,16 +470,6 @@ function loadDefaultTitles() {
   ];
 }
 
-function escapeHtml(value) {
-  return String(value ?? '').replace(/[&<>"']/g, (char) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;'
-  }[char]));
-}
-
 function getNotificationText(notif) {
   if (notif.content) {
     return escapeHtml(notif.content).replace(/\n/g, '<br>');
@@ -238,7 +495,11 @@ async function saveTitles(titles) {
   } catch (e) {
     console.error('Error saving titles:', e);
   }
-  localStorage.setItem('anna_titles', JSON.stringify(titles));
+  try {
+    localStorage.setItem('anna_titles', JSON.stringify(titles));
+  } catch (e) {
+    console.error('Error saving titles locally:', e);
+  }
 }
 
 async function scrapeTitle(placa) {
@@ -248,13 +509,12 @@ async function scrapeTitle(placa) {
     if (!res.ok) {
       throw new Error(`Backend off line o error del servidor (${res.status})`);
     }
-    
-    // Check if response has content before parsing
+
     const text = await res.text();
     if (!text) {
       throw new Error('Respuesta vacía del servidor');
     }
-    
+
     let data;
     try {
       data = JSON.parse(text);
@@ -262,56 +522,57 @@ async function scrapeTitle(placa) {
       throw new Error('Respuesta inválida del servidor (no es JSON)');
     }
 
-    
     // Merge existing user config and handle 'NEW' badge tracking
     const existing = state.results.get(placa) || {};
-    
-    // Preserve manual 'tipo' overrides and fallback to existing
+    const hadBaseline = Boolean(existing.scrapedAt);
+
     data.tipo = existing.userDefinedTipo || data.tipo || existing.tipo || 'Título';
     data.userDefinedTipo = existing.userDefinedTipo;
-    
-    // Preserve manual 'mineral' overrides and fallback to existing
+
     if (existing.userDefinedMineral) {
       data.mineral = existing.userDefinedMineral;
       data.userDefinedMineral = existing.userDefinedMineral;
     } else {
       data.mineral = data.mineral || existing.mineral || '';
     }
-    
-    // Fallback for other important fields in case of incomplete scrape
+
     data.titular = data.titular || existing.titular || '';
     data.etapa = data.etapa || existing.etapa || '';
     data.municipio = data.municipio || existing.municipio || '';
-    
-    // Always update the scrape timestamp to right now
+
     data.scrapedAt = new Date().toISOString();
-    
+
     const oldNotifs = existing.notifications || [];
-    const oldIds = new Set(oldNotifs.map(n => getNotificationId({ ...n, placa })));
-    
+    const oldIds = new Set(oldNotifs.map((n) => getNotificationId({ ...n, placa })));
+
     if (data.notifications) {
-      data.notifications.forEach(n => {
+      data.notifications.forEach((n) => {
         const id = getNotificationId({ ...n, placa });
-        
+
         let diffDays = 0;
         const dateStr = n['Fecha de publicación'] || n['Fecha'] || '';
         if (dateStr) {
-           const pubDate = new Date(dateStr);
-           if (!isNaN(pubDate)) {
-               diffDays = (new Date() - pubDate) / (1000 * 60 * 60 * 24);
-           }
+          const pubDate = new Date(dateStr);
+          if (!isNaN(pubDate)) {
+            diffDays = (Date.now() - pubDate) / (1000 * 60 * 60 * 24);
+          }
         }
-        const isRecentPublication = diffDays <= 45; // Solo es "NEW" si tiene menos de 45 días de publicado
-        
+        const isRecentPublication = diffDays <= 45;
+
         if (!oldIds.has(id)) {
-           n.firstSeenAt = Date.now();
-           n.isNew = isRecentPublication;
+          n.firstSeenAt = Date.now();
+          n.isNew = isRecentPublication;
+          if (hadBaseline) {
+            newlyDiscovered.push({ placa, notif: n });
+          }
         } else {
-           const oldN = oldNotifs.find(on => getNotificationId({ ...on, placa }) === id);
-           if (oldN && oldN.firstSeenAt) {
-               n.firstSeenAt = oldN.firstSeenAt;
-               n.isNew = isRecentPublication && ((Date.now() - oldN.firstSeenAt) < 30 * 60 * 1000);
-           }
+          const oldN = oldNotifs.find((on) => getNotificationId({ ...on, placa }) === id);
+          if (oldN && oldN.firstSeenAt) {
+            n.firstSeenAt = oldN.firstSeenAt;
+            n.isNew = isRecentPublication && ((Date.now() - oldN.firstSeenAt) < 30 * 60 * 1000);
+          } else {
+            n.isNew = isRecentPublication && hadBaseline;
+          }
         }
       });
     }
@@ -323,7 +584,7 @@ async function scrapeTitle(placa) {
     console.error(`Error scraping ${placa}:`, error);
     const existing = state.results.get(placa) || {};
     const errorResult = {
-      ...existing, // Preserve all existing state (notifications, user overrides, etc)
+      ...existing,
       placa,
       error: error.message,
       scrapedAt: new Date().toISOString()
@@ -334,76 +595,229 @@ async function scrapeTitle(placa) {
   }
 }
 
+function getTitleSnapshotMap() {
+  const map = new Map();
+  state.titles.forEach((placa) => {
+    const r = state.results.get(placa);
+    const notifs = Array.isArray(r?.notifications) ? r.notifications : [];
+    map.set(placa, {
+      hadResult: Boolean(r),
+      hadScrapedAt: Boolean(r?.scrapedAt),
+      error: r?.error || '',
+      ids: new Set(notifs.map((n) => getNotificationId({ ...n, placa })))
+    });
+  });
+  return map;
+}
+
+function buildScanChanges(beforeMap) {
+  const changes = [];
+  state.titles.forEach((placa) => {
+    const r = state.results.get(placa);
+    if (!r) return;
+    const before = beforeMap.get(placa) || { hadResult: false, hadScrapedAt: false, error: '', ids: new Set() };
+
+    if (r.error) {
+      if (before.error !== r.error) {
+        changes.push({ placa, type: 'error', text: 'Error al escanear' });
+      }
+      return;
+    }
+
+    const notifs = Array.isArray(r.notifications) ? r.notifications : [];
+    const currentIds = new Set(notifs.map((n) => getNotificationId({ ...n, placa })));
+    let added = 0;
+    currentIds.forEach((id) => { if (!before.ids.has(id)) added++; });
+    let removed = 0;
+    before.ids.forEach((id) => { if (!currentIds.has(id)) removed++; });
+
+    if (!before.hadScrapedAt) {
+      if (notifs.length > 0) {
+        changes.push({ placa, type: 'first', count: notifs.length, text: `${notifs.length} notificación(es)` });
+      }
+      return;
+    }
+
+    if (added > 0) {
+      const massAdded = notifs.some((n) => currentIds.has(getNotificationId({ ...n, placa }))
+        && !before.ids.has(getNotificationId({ ...n, placa }))
+        && isMassNotification(n));
+      changes.push({ placa, type: massAdded ? 'mass' : 'new', count: added, text: `+${added} nueva(s)` });
+    }
+    if (removed > 0) {
+      changes.push({ placa, type: 'removed', count: removed, text: `-${removed} retirada(s)` });
+    }
+  });
+  return changes.slice(0, 12);
+}
+
+function recordScanHistory(entry) {
+  state.scanHistory.unshift(entry);
+  state.scanHistory = state.scanHistory.slice(0, MAX_SCAN_HISTORY);
+  persistScanHistory();
+  renderScanHistory();
+}
+
+async function notifyScanResults(newCount) {
+  if (newCount <= 0) return;
+  const notificationState = getNotificationState();
+  if (!notificationState.enabled) return;
+
+  const massItems = newlyDiscovered.filter((d) => isMassNotification(d.notif));
+  const massPlacas = [...new Set(massItems.map((d) => d.placa))];
+  const placas = [...new Set(newlyDiscovered.map((d) => d.placa))];
+  const placasLabel = placas.slice(0, 3).join(', ') + (placas.length > 3 ? ` y ${placas.length - 3} más` : '');
+
+  if (massPlacas.length > 0) {
+    const lista = massPlacas.slice(0, 3).join(', ') + (massPlacas.length > 3 ? ` y ${massPlacas.length - 3} más` : '');
+    await showAppNotification('ANNA: nuevo auto masivo', {
+      body: `Se detectó un auto masivo en ${lista}. Ábrelo para revisar el plazo y las actuaciones.`,
+      tag: `anna-mass-${Date.now()}`,
+      url: '/?view=notifications'
+    });
+  } else {
+    await showAppNotification('ANNA: nuevas notificaciones', {
+      body: `${newCount} notificación(es) nueva(s) en ${placasLabel}.`,
+      tag: `anna-notif-${Date.now()}`,
+      url: '/?view=notifications'
+    });
+  }
+}
+
 async function scrapeAll() {
   if (state.isScanning) return;
-  
+  if (state.titles.length === 0) {
+    showToast('Agrega al menos un título antes de escanear.', 'info');
+    return;
+  }
+
   state.isScanning = true;
+  state.scanCancelled = false;
   state.scanProgress = { current: 0, total: state.titles.length };
-  
+  state.scanningTitles = new Set();
+  newlyDiscovered = [];
+
+  const scanStartedAt = Date.now();
+  const beforeMap = getTitleSnapshotMap();
+
   showProgress();
   updateScanButton(true);
-  
+  renderTitlesGrid();
+
   const total = state.titles.length;
   let nextIndex = 0;
   let completed = 0;
+  let errors = 0;
   const concurrency = Math.min(4, Math.max(1, total));
-  
+
   const worker = async () => {
     while (state.isScanning) {
       const idx = nextIndex++;
       if (idx >= total) return;
-      
+
       const title = state.titles[idx];
+      state.scanningTitles.add(title);
       updateProgressUI(title);
-      
-      await scrapeTitle(title);
+      renderTitlesGrid();
+
+      const data = await scrapeTitle(title);
+      if (data?.error) errors++;
       completed++;
       state.scanProgress.current = completed;
-      
+      state.scanningTitles.delete(title);
+
       if (!state.isScanning) return;
-      updateProgressUI(title);
+      updateProgressUI(state.titles[nextIndex] || title);
       renderTitlesGrid();
       updateStats();
     }
   };
-  
+
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
-  
+
+  const wasCancelled = state.scanCancelled || !state.isScanning;
+  state.scanningTitles = new Set();
   state.scanProgress.current = completed;
   state.isScanning = false;
+  state.scanCancelled = false;
+
   hideProgress();
   updateScanButton(false);
-  updateLastScan();
+  renderTitlesGrid();
   renderNotifications();
   updateStats();
-  
-  const alertCount = getAlertCount();
-  if (alertCount > 0) {
-    showToast(`⚠️ Se encontraron ${alertCount} títulos con notificaciones`, 'error');
-  } else {
-    showToast('✅ Escaneo completo. Sin notificaciones nuevas.', 'success');
+  renderAttentionPanel();
+
+  if (wasCancelled) {
+    updateScanStatusIndicators();
+    showToast('Escaneo cancelado', 'info');
+    return;
   }
+
+  updateLastScan();
+
+  const newCount = newlyDiscovered.length;
+  const massCount = newlyDiscovered.filter((d) => isMassNotification(d.notif)).length;
+  const alerts = getAlertCount();
+  const changes = buildScanChanges(beforeMap);
+
+  recordScanHistory({
+    at: new Date(scanStartedAt).toISOString(),
+    durationMs: Date.now() - scanStartedAt,
+    scanned: completed,
+    total,
+    newCount,
+    newMassCount: massCount,
+    alerts,
+    errors,
+    changes
+  });
+
+  if (newCount > 0) {
+    const extra = massCount > 0 ? ` (${massCount} auto(s) masivo(s))` : '';
+    showToast(`Escaneo completo: ${newCount} notificación(es) nueva(s)${extra}`, massCount > 0 ? 'error' : 'success');
+  } else if (errors > 0) {
+    showToast(`Escaneo completo con ${errors} error(es). Revisa los títulos marcados.`, 'error');
+  } else if (alerts > 0) {
+    showToast(`Escaneo completo. ${alerts} título(s) tienen notificaciones pendientes.`, 'info');
+  } else {
+    showToast('Escaneo completo. Sin notificaciones pendientes.', 'success');
+  }
+
+  await notifyScanResults(newCount);
 }
 
 function cancelScan() {
+  if (!state.isScanning) return;
+  state.scanCancelled = true;
   state.isScanning = false;
-  hideProgress();
-  updateScanButton(false);
-  showToast('Escaneo cancelado', 'info');
+  showToast('Cancelando escaneo...', 'info');
 }
 
 async function clearCache() {
   try {
     await fetch(`${API_BASE}/clear-cache`, { method: 'POST' });
-    showToast('Caché limpiado', 'success');
+    showToast('Caché limpiada', 'success');
   } catch (e) {
     console.error('Error clearing cache:', e);
+    showToast('No se pudo limpiar la caché', 'error');
   }
 }
 
 // ═══════════════════════════════════════
-// Helpers
+// Helpers de estado y contadores
 // ═══════════════════════════════════════
+
+function isScannedResult(result) {
+  return Boolean(
+    result && (
+      result.scrapedAt ||
+      result.error ||
+      result.hasNotifications ||
+      (Array.isArray(result.notifications) && result.notifications.length > 0)
+    )
+  );
+}
 
 function getUnresolvedCount(result, placa) {
   if (!result || !result.hasNotifications) return 0;
@@ -430,7 +844,7 @@ function getTotalUnresolvedNotificationsCount() {
 function getCleanCount() {
   let count = 0;
   state.results.forEach((result, placa) => {
-    if (!result || result.error) return;
+    if (!isScannedResult(result) || result.error) return;
     if (state.notifYearFilter && getFilteredNotifications(result, placa).length === 0) return;
     if (getUnresolvedCount(result, placa) === 0) count++;
   });
@@ -438,9 +852,11 @@ function getCleanCount() {
 }
 
 function getPendingCount() {
-  let scanned = 0;
-  state.results.forEach(() => scanned++);
-  return state.titles.length - scanned;
+  let pending = 0;
+  state.titles.forEach((placa) => {
+    if (!isScannedResult(state.results.get(placa))) pending++;
+  });
+  return pending;
 }
 
 function getResolvedPercentage() {
@@ -450,7 +866,7 @@ function getResolvedPercentage() {
     if (result && result.notifications) {
       const notifications = getFilteredNotifications(result, placa);
       totalNotifs += notifications.length;
-      notifications.forEach(n => {
+      notifications.forEach((n) => {
         if (state.resolvedNotifications.has(getNotificationId({ ...n, placa }))) {
           resolvedNotifs++;
         }
@@ -461,99 +877,423 @@ function getResolvedPercentage() {
   return Math.round((resolvedNotifs / totalNotifs) * 100);
 }
 
-function formatDate(dateStr) {
-  if (!dateStr) return '—';
-  const date = new Date(dateStr);
-  return date.toLocaleString('es-CO', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit'
+// ═══════════════════════════════════════
+// Toasts, overlays y confirmaciones
+// ═══════════════════════════════════════
+
+function showToast(message, type = 'info', options = {}) {
+  const { actionLabel = '', onAction = null, duration = actionLabel ? 8000 : 3400 } = options || {};
+  const container = document.getElementById('toast-container') || document.body;
+
+  while (container.children.length >= 3) {
+    container.firstElementChild?.remove();
+  }
+
+  const toast = document.createElement('div');
+  toast.className = `toast ${type}`;
+  toast.setAttribute('role', 'status');
+
+  const iconName = type === 'success' ? 'circle-check' : type === 'error' ? 'alert-triangle' : type === 'warning' ? 'alert-triangle' : 'info';
+  const iconColor = type === 'success' ? 'text-green-400' : type === 'error' ? 'text-red-400' : type === 'warning' ? 'text-amber-400' : 'text-blue-400';
+  const iconWrap = document.createElement('span');
+  iconWrap.className = `shrink-0 ${iconColor}`;
+  iconWrap.innerHTML = icon(iconName, 'h-4 w-4');
+
+  const messageEl = document.createElement('span');
+  messageEl.className = 'toast-message';
+  messageEl.textContent = message;
+
+  toast.append(iconWrap, messageEl);
+
+  let dismissTimer = null;
+  const dismiss = () => {
+    if (!toast.isConnected || toast.classList.contains('leaving')) return;
+    if (dismissTimer) clearTimeout(dismissTimer);
+    toast.classList.add('leaving');
+    setTimeout(() => toast.remove(), 260);
+  };
+
+  if (actionLabel) {
+    const actionBtn = document.createElement('button');
+    actionBtn.type = 'button';
+    actionBtn.className = 'toast-action';
+    actionBtn.textContent = actionLabel;
+    actionBtn.addEventListener('click', () => {
+      try {
+        onAction?.();
+      } finally {
+        dismiss();
+      }
+    });
+    toast.appendChild(actionBtn);
+  }
+
+  container.appendChild(toast);
+  dismissTimer = setTimeout(dismiss, duration);
+}
+
+function isOverlayVisible(el) {
+  return Boolean(el) && window.getComputedStyle(el).display !== 'none';
+}
+
+function openOverlay(el, { focusSelector = '' } = {}) {
+  if (!el) return;
+  const alreadyVisible = isOverlayVisible(el);
+  if (!alreadyVisible) {
+    el._prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    el.style.display = 'flex';
+  }
+  syncBodyScrollLock();
+  const selector = focusSelector || '[data-autofocus]';
+  let target = selector ? el.querySelector(selector) : null;
+  if (!target) {
+    target = Array.from(el.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+      .find((node) => node.getClientRects().length > 0);
+  }
+  if (target) {
+    try {
+      target.focus({ preventScroll: true });
+    } catch {
+      target.focus();
+    }
+  }
+}
+
+function closeOverlay(el) {
+  if (!el) return;
+  el.style.display = 'none';
+  syncBodyScrollLock();
+  const prev = el._prevFocus;
+  el._prevFocus = null;
+  if (prev && prev.isConnected) {
+    try {
+      prev.focus({ preventScroll: true });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function confirmAction({
+  title = 'Confirmar acción',
+  message = '',
+  confirmText = 'Confirmar',
+  cancelText = 'Cancelar',
+  tone = 'danger',
+  iconName = 'alert-triangle'
+} = {}) {
+  const modal = document.getElementById('confirm-modal');
+  if (!modal) {
+    return Promise.resolve(window.confirm(message));
+  }
+  if (state.confirmResolver) settleConfirm(false);
+
+  const titleEl = document.getElementById('confirm-title');
+  const messageEl = document.getElementById('confirm-message');
+  const iconWrap = document.getElementById('confirm-icon');
+  const okBtn = document.getElementById('confirm-ok');
+  const cancelBtn = document.getElementById('confirm-cancel');
+  if (titleEl) titleEl.textContent = title;
+  if (messageEl) messageEl.textContent = message;
+  if (iconWrap) {
+    iconWrap.classList.toggle('info', tone !== 'danger');
+    iconWrap.innerHTML = icon(iconName, 'h-5 w-5');
+  }
+  if (okBtn) okText(okBtn, confirmText, tone);
+  if (cancelBtn) cancelBtn.textContent = cancelText;
+
+  return new Promise((resolve) => {
+    state.confirmResolver = resolve;
+    openOverlay(modal, { focusSelector: '#confirm-cancel' });
   });
 }
 
-function timeAgo(dateStr) {
-  if (!dateStr) return '';
-  const now = new Date();
-  let date = new Date(dateStr);
-  if (isNaN(date.getTime()) && !isNaN(Number(dateStr))) {
-    date = new Date(Number(dateStr));
+function okText(btn, text, tone) {
+  btn.textContent = text;
+  if (tone === 'danger') {
+    btn.classList.add('btn-danger');
+    btn.classList.remove('btn-primary');
+  } else {
+    btn.classList.remove('btn-danger');
+    btn.classList.add('btn-primary');
   }
-  const diff = now - date;
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return 'Ahora';
-  if (mins < 60) return `Hace ${mins} min`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `Hace ${hours}h`;
-  const days = Math.floor(hours / 24);
-  return `Hace ${days}d`;
 }
 
-// ═══════════════════════════════════════
-// Toast Notifications
-// ═══════════════════════════════════════
-
-function showToast(message, type = 'info') {
-  const toast = document.createElement('div');
-  toast.className = `toast ${type}`;
-  toast.textContent = message;
-  document.body.appendChild(toast);
-  
-  setTimeout(() => {
-    toast.remove();
-  }, 3000);
+function settleConfirm(value) {
+  const resolver = state.confirmResolver;
+  state.confirmResolver = null;
+  closeOverlay(document.getElementById('confirm-modal'));
+  if (resolver) resolver(Boolean(value));
 }
-
-// ═══════════════════════════════════════
-// UI Rendering
-// ═══════════════════════════════════════
 
 function updateStats() {
-  document.getElementById('stat-total-value').textContent = state.titles.length;
-  document.getElementById('stat-alerts-value').textContent = getAlertCount();
-  document.getElementById('stat-clean-value').textContent = getCleanCount();
-  document.getElementById('stat-pending-value').textContent = getPendingCount();
-  
-  const resolvedStatValue = document.getElementById('stat-resolved-value');
-  if (resolvedStatValue) {
-    resolvedStatValue.textContent = getResolvedPercentage() + '%';
-  }
-  
+  const setText = (id, value) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+  };
+  setText('stat-total-value', state.titles.length);
+  setText('stat-alerts-value', getAlertCount());
+  setText('stat-clean-value', getCleanCount());
+  setText('stat-pending-value', getPendingCount());
+  setText('stat-resolved-value', `${getResolvedPercentage()}%`);
+
   const totalNotifs = getTotalUnresolvedNotificationsCount();
   const badge = document.getElementById('notification-count');
   if (badge) {
     badge.textContent = totalNotifs;
     badge.classList.toggle('hidden', totalNotifs === 0);
   }
+  const bottomBadge = document.getElementById('bottom-notif-badge');
+  if (bottomBadge) {
+    bottomBadge.textContent = totalNotifs;
+    bottomBadge.classList.toggle('hidden', totalNotifs === 0);
+  }
+}
+
+// ═══════════════════════════════════════
+// Dashboard: filtros, atención y tarjetas
+// ═══════════════════════════════════════
+
+const STATUS_FILTER_LABELS = {
+  alerts: 'Con alertas',
+  clean: 'Sin novedad',
+  pending: 'Pendientes',
+  resolved: 'Resueltos'
+};
+
+const MINERAL_FILTER_LABELS = {
+  oro: 'Oro',
+  esmeralda: 'Esmeraldas',
+  otros: 'Otros'
+};
+
+function syncDashboardControls() {
+  document.querySelectorAll('.dash-btn').forEach((btn) => {
+    const type = btn.dataset.filterType;
+    const value = btn.dataset.value || '';
+    let active = false;
+    if (type === 'mineral') active = value === state.dashboardMineral;
+    else if (type === 'etapa') active = value === state.dashboardEtapa;
+    else if (type === 'year') active = value === state.notifYearFilter;
+    btn.classList.toggle('active', active);
+  });
+}
+
+function syncYearFilterUi() {
+  const select = document.getElementById('filter-notif-year');
+  if (select) select.value = state.notifYearFilter;
+  const monthSelect = document.getElementById('filter-notif-month');
+  if (monthSelect) {
+    monthSelect.value = state.notifMonthFilter;
+    monthSelect.disabled = !state.notifYearFilter;
+    monthSelect.title = state.notifYearFilter ? 'Filtrar por mes' : 'Elige un año para filtrar por mes';
+  }
+  syncDashboardControls();
+}
+
+function syncPillButtons() {
+  document.querySelectorAll('.pill').forEach((pill) => {
+    pill.classList.toggle('active', (pill.dataset.filter || 'all') === state.currentFilter);
+  });
+}
+
+function refreshDashboard({ notifications = false } = {}) {
+  syncDashboardControls();
+  syncYearFilterUi();
+  syncPillButtons();
+  renderTitlesGrid();
+  updateStats();
+  renderAttentionPanel();
+  renderActiveFilterChips();
+  if (notifications) {
+    renderNotifications();
+    if (state.modalPlaca && isOverlayVisible(document.getElementById('detail-modal'))) {
+      renderTitleDetail(state.modalPlaca, { preserveScroll: true });
+    }
+  }
+}
+
+function setYearFilter(year, { skipRender = false } = {}) {
+  const nextYear = String(year || '');
+  if (nextYear !== state.notifYearFilter) state.notifMonthFilter = '';
+  state.notifYearFilter = nextYear;
+  syncYearFilterUi();
+  if (!skipRender) {
+    renderTitlesGrid();
+    renderNotifications();
+    updateStats();
+    renderAttentionPanel();
+    renderActiveFilterChips();
+    if (state.modalPlaca && isOverlayVisible(document.getElementById('detail-modal'))) {
+      renderTitleDetail(state.modalPlaca, { preserveScroll: true });
+    }
+  }
+}
+
+function clearDashboardFilters() {
+  state.notifYearFilter = '';
+  state.notifMonthFilter = '';
+  state.dashboardMineral = '';
+  state.dashboardEtapa = '';
+  state.dashboardSearch = '';
+  state.currentFilter = 'all';
+  const input = document.getElementById('quick-search-input');
+  if (input) input.value = '';
+  refreshDashboard({ notifications: true });
+}
+
+function clearDashboardFilter(type) {
+  if (type === 'year') { state.notifYearFilter = ''; state.notifMonthFilter = ''; }
+  else if (type === 'month') state.notifMonthFilter = '';
+  else if (type === 'mineral') state.dashboardMineral = '';
+  else if (type === 'etapa') state.dashboardEtapa = '';
+  else if (type === 'status') state.currentFilter = 'all';
+  else if (type === 'search') {
+    state.dashboardSearch = '';
+    const input = document.getElementById('quick-search-input');
+    if (input) input.value = '';
+  }
+  refreshDashboard({ notifications: type === 'year' || type === 'month' });
+}
+
+function renderActiveFilterChips() {
+  const container = document.getElementById('active-filters');
+  if (!container) return;
+  const chips = [];
+  if (state.notifYearFilter) chips.push({ type: 'year', label: `Año: ${state.notifYearFilter}` });
+  if (state.notifMonthFilter) chips.push({ type: 'month', label: `Mes: ${new Date(2026, Number(state.notifMonthFilter) - 1, 1).toLocaleDateString('es-CO', { month: 'long' })}` });
+  if (state.dashboardMineral) chips.push({ type: 'mineral', label: `Mineral: ${MINERAL_FILTER_LABELS[state.dashboardMineral] || state.dashboardMineral}` });
+  if (state.dashboardEtapa) chips.push({ type: 'etapa', label: `Etapa: ${state.dashboardEtapa}` });
+  if (state.currentFilter !== 'all') chips.push({ type: 'status', label: `Estado: ${STATUS_FILTER_LABELS[state.currentFilter] || state.currentFilter}` });
+  if (state.dashboardSearch.trim()) chips.push({ type: 'search', label: `Búsqueda: "${state.dashboardSearch.trim()}"` });
+
+  container.classList.toggle('hidden', chips.length === 0);
+  if (chips.length === 0) {
+    container.innerHTML = '';
+    return;
+  }
+
+  container.innerHTML = `
+    <div class="active-filters-row">
+      ${chips.map((chip) => `
+        <span class="filter-chip">
+          ${escapeHtml(chip.label)}
+          <button type="button" data-clear-chip="${chip.type}" aria-label="Quitar filtro ${escapeHtml(chip.label)}" title="Quitar filtro">
+            ${icon('x', 'h-3 w-3')}
+          </button>
+        </span>
+      `).join('')}
+      <button type="button" class="clear-filters-btn" data-clear-chip="all">
+        ${icon('x', 'h-3.5 w-3.5')}
+        Limpiar filtros
+      </button>
+    </div>
+  `;
+}
+
+function getAttentionItems() {
+  const items = [];
+  state.titles.forEach((placa) => {
+    const result = state.results.get(placa);
+    if (!result || result.error) return;
+    const visible = getFilteredNotifications(result, placa);
+    if (!visible.length) return;
+    const unresolved = visible
+      .filter((n) => !state.resolvedNotifications.has(getNotificationId({ ...n, placa })))
+      .sort((a, b) => (getNotificationDate(b, result.scrapedAt)?.getTime() || 0) - (getNotificationDate(a, result.scrapedAt)?.getTime() || 0));
+    if (!unresolved.length) return;
+    items.push({
+      placa,
+      result,
+      pending: unresolved.length,
+      latest: unresolved[0],
+      massCount: unresolved.filter((n) => isMassNotification(n)).length,
+      latestDate: getNotificationDate(unresolved[0], result.scrapedAt)?.getTime() || 0
+    });
+  });
+  items.sort((a, b) => (b.latestDate - a.latestDate) || a.placa.localeCompare(b.placa));
+  return items;
+}
+
+function renderAttentionPanel() {
+  const content = document.getElementById('attention-content');
+  const countEl = document.getElementById('attention-count');
+  const viewAllBtn = document.getElementById('attention-view-all');
+  if (!content) return;
+
+  const items = getAttentionItems();
+  if (countEl) {
+    countEl.textContent = items.length;
+    countEl.classList.toggle('hidden', items.length === 0);
+  }
+  if (viewAllBtn) viewAllBtn.classList.toggle('hidden', items.length === 0);
+
+  if (items.length === 0) {
+    const hasResults = state.results.size > 0;
+    content.innerHTML = `
+      <div class="attention-empty ${hasResults ? 'clean' : ''} md:col-span-2">
+        ${icon(hasResults ? 'shield-check' : 'scan', 'h-5 w-5 shrink-0')}
+        <span>${hasResults
+          ? 'Todo al día: no tienes notificaciones pendientes con los filtros actuales.'
+          : 'Escanea tus títulos para ver aquí lo que requiere tu atención.'}</span>
+      </div>
+    `;
+    return;
+  }
+
+  const top = items.slice(0, 4);
+  content.innerHTML = top.map((item) => {
+    const latest = item.latest;
+    const tipo = latest['Tipo notificación'] || latest['Tipo notificacion'] || (isMassNotification(latest) ? 'Auto masivo' : 'Notificación');
+    const numero = latest['Número'] || latest['Numero'] || '';
+    const dateLabel = timeAgo(latest._date || getNotificationDate(latest, item.result.scrapedAt)) || formatShortDate(latest['Fecha de publicación'] || item.result.scrapedAt);
+    return `
+      <button type="button" class="attention-item" data-attention-placa="${escapeHtml(item.placa)}">
+        <span class="min-w-0 flex-1">
+          <span class="flex flex-wrap items-center gap-1.5">
+            <span class="font-mono text-sm font-bold text-slate-100">${escapeHtml(item.placa)}</span>
+            <span class="badge badge-danger">${item.pending} pendiente${item.pending === 1 ? '' : 's'}</span>
+            ${item.massCount > 0 ? `<span class="badge badge-mass">${icon('layers', 'h-3 w-3')} Auto masivo</span>` : ''}
+          </span>
+          <span class="mt-1 block truncate text-[11px] text-slate-400">${escapeHtml(tipo)}${numero ? ` · ${escapeHtml(numero)}` : ''}${dateLabel ? ` · ${escapeHtml(dateLabel)}` : ''}</span>
+        </span>
+        <span class="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-brand-light">
+          Ver detalle
+          ${icon('chevron-right', 'h-3.5 w-3.5')}
+        </span>
+      </button>
+    `;
+  }).join('') + (items.length > top.length
+    ? `<p class="text-[11px] text-slate-500 md:col-span-2">Y ${items.length - top.length} título(s) más. Usa “Ver todas” para filtrar el dashboard.</p>`
+    : '');
 }
 
 function renderTitlesGrid() {
   const grid = document.getElementById('titles-grid');
+  if (!grid) return;
+
+  renderAttentionPanel();
+  renderActiveFilterChips();
+
   const filter = state.currentFilter;
-  const searchTerm = document.getElementById('quick-search-input')?.value?.toLowerCase() || '';
-  
-  const filterEtapa = document.querySelector('.dash-btn[data-filter-type="etapa"].active')?.dataset.value || '';
-  const dashboardMineral = document.querySelector('.dash-btn[data-filter-type="mineral"].active')?.dataset.value || '';
+  const searchTerm = state.dashboardSearch.trim().toLowerCase();
+  const dashboardMineral = state.dashboardMineral;
+  const filterEtapa = state.dashboardEtapa;
   const dashboardYear = state.notifYearFilter;
-  
-  let filteredTitles = [...state.titles];
-  
-  // Apply advanced search and dropdown filters
-  filteredTitles = filteredTitles.filter(t => {
+
+  let baseTitles = [...state.titles];
+
+  baseTitles = baseTitles.filter((t) => {
     const r = state.results.get(t) || {};
-    
-    // Dropdown filters
+
     if (filterEtapa && (r.etapa || '') !== filterEtapa) return false;
-    
-    // Text search
+
     if (searchTerm) {
       if (t.toLowerCase().includes(searchTerm)) return true;
       const searchStr = `${r.titular || ''} ${r.tipo || ''} ${r.mineral || ''} ${r.area || ''} ${r.etapa || ''} ${r.departamento || ''} ${r.municipio || ''} ${r.clasificacion || ''}`.toLowerCase();
       if (!searchStr.includes(searchTerm)) return false;
     }
-    
-    // Mineral filter
+
     if (dashboardMineral) {
       const min = (r.mineral || '').toLowerCase();
       if (dashboardMineral === 'oro' && !min.includes('oro')) return false;
@@ -565,117 +1305,192 @@ function renderTitlesGrid() {
       if (state.currentMineralFilter === 'esmeralda' && !min.includes('esmeralda')) return false;
       if (state.currentMineralFilter === 'otros' && (min.includes('oro') || min.includes('esmeralda'))) return false;
     }
-    
-    // Year filter (Dashboard)
+
+    // El filtro de año es global: solo títulos con notificaciones en ese año.
     if (dashboardYear) {
       if (!r.notifications || r.notifications.length === 0) return false;
-      const hasNotificationInYear = r.notifications.some(n =>
+      const hasNotificationInYear = r.notifications.some((n) =>
         notificationMatchesYear(n, dashboardYear, r.scrapedAt)
       );
       if (!hasNotificationInYear) return false;
     }
-    
+
     return true;
   });
-  
-  // Sort: Pinned first, then by most recent unresolved notification, then alphanumeric
-  filteredTitles.sort((a, b) => {
-    // 1. Pinned
+
+  baseTitles.sort((a, b) => {
     const pinA = state.pinnedTitles.has(a) ? 1 : 0;
     const pinB = state.pinnedTitles.has(b) ? 1 : 0;
     if (pinA !== pinB) return pinB - pinA;
-    
-    // 2. Most recent unresolved notification date
+
     const resultA = state.results.get(a);
     const resultB = state.results.get(b);
-    
+
     let dateA = 0;
     if (resultA && resultA.notifications) {
       const unresolvedA = getFilteredNotifications(resultA, a)
-        .filter(n => !state.resolvedNotifications.has(getNotificationId({ ...n, placa: a })));
+        .filter((n) => !state.resolvedNotifications.has(getNotificationId({ ...n, placa: a })));
       if (unresolvedA.length > 0) {
-        dateA = Math.max(...unresolvedA.map(n => {
-          const d = new Date(n['Fecha de publicación'] || n['Fecha'] || resultA.scrapedAt || 0);
-          return isNaN(d) ? 0 : d.getTime();
-        }));
+        dateA = Math.max(...unresolvedA.map((n) => getNotificationDate(n, resultA.scrapedAt)?.getTime() || 0));
       }
     }
-    
+
     let dateB = 0;
     if (resultB && resultB.notifications) {
       const unresolvedB = getFilteredNotifications(resultB, b)
-        .filter(n => !state.resolvedNotifications.has(getNotificationId({ ...n, placa: b })));
+        .filter((n) => !state.resolvedNotifications.has(getNotificationId({ ...n, placa: b })));
       if (unresolvedB.length > 0) {
-        dateB = Math.max(...unresolvedB.map(n => {
-          const d = new Date(n['Fecha de publicación'] || n['Fecha'] || resultB.scrapedAt || 0);
-          return isNaN(d) ? 0 : d.getTime();
-        }));
+        dateB = Math.max(...unresolvedB.map((n) => getNotificationDate(n, resultB.scrapedAt)?.getTime() || 0));
       }
     }
-    
-    if (dateA !== dateB) return dateB - dateA; // Newest first
-    
-    // 3. Alphanumeric fallback
+
+    if (dateA !== dateB) return dateB - dateA;
     return a.localeCompare(b);
   });
-  
-  // Apply status filter
+
+  // Conteos de las píldoras de estado (respetan búsqueda, mineral, etapa y año)
+  const counts = { all: baseTitles.length, alerts: 0, clean: 0, pending: 0, resolved: 0 };
+  baseTitles.forEach((title) => {
+    const result = state.results.get(title);
+    const scanned = isScannedResult(result);
+    if (!scanned) counts.pending++;
+    const visible = result?.hasNotifications ? getFilteredNotifications(result, title) : [];
+    const unresolved = getUnresolvedCount(result, title);
+    if (result?.hasNotifications && unresolved > 0) counts.alerts++;
+    if (scanned && !result.error && unresolved === 0) counts.clean++;
+    if (result?.hasNotifications && result.notifications && visible.some((n) => state.resolvedNotifications.has(getNotificationId({ ...n, placa: title })))) {
+      counts.resolved++;
+    }
+  });
+  Object.entries(counts).forEach(([key, value]) => {
+    document.querySelectorAll(`[data-pill-count="${key}"]`).forEach((el) => { el.textContent = value; });
+  });
+
+  let filteredTitles = baseTitles;
   if (filter !== 'all') {
-    filteredTitles = filteredTitles.filter(title => {
+    filteredTitles = baseTitles.filter((title) => {
       const result = state.results.get(title);
-      if (filter === 'alerts') return result?.hasNotifications && getUnresolvedCount(result, title) > 0;
-      if (filter === 'clean') return result && !result.error && getUnresolvedCount(result, title) === 0;
-      if (filter === 'pending') return !result;
+      const visible = result?.hasNotifications ? getFilteredNotifications(result, title) : [];
+      if (filter === 'alerts') return Boolean(result?.hasNotifications && getUnresolvedCount(result, title) > 0);
+      if (filter === 'clean') return Boolean(isScannedResult(result) && !result.error && getUnresolvedCount(result, title) === 0);
+      if (filter === 'pending') return !isScannedResult(result);
       if (filter === 'resolved') {
-        if (!result || !result.hasNotifications || !result.notifications) return false;
-        return result.notifications.some(n => state.resolvedNotifications.has(getNotificationId({ ...n, placa: title })));
+        return Boolean(result?.hasNotifications && result.notifications &&
+          visible.some((n) => state.resolvedNotifications.has(getNotificationId({ ...n, placa: title }))));
       }
       return true;
     });
   }
-  
-  grid.innerHTML = filteredTitles.map(title => {
+
+  const resultCountEl = document.getElementById('titles-result-count');
+  if (resultCountEl) {
+    const parts = [`Mostrando ${filteredTitles.length} de ${state.titles.length} títulos`];
+    if (state.notifYearFilter) parts.push(`Año ${state.notifYearFilter}`);
+    if (state.notifMonthFilter) parts.push(new Date(2026, Number(state.notifMonthFilter) - 1, 1).toLocaleDateString('es-CO', { month: 'long' }));
+    if (state.dashboardMineral) parts.push(MINERAL_FILTER_LABELS[state.dashboardMineral] || state.dashboardMineral);
+    if (state.dashboardEtapa) parts.push(state.dashboardEtapa);
+    if (state.currentFilter !== 'all') parts.push(STATUS_FILTER_LABELS[state.currentFilter] || state.currentFilter);
+    if (state.dashboardSearch.trim()) parts.push(`"${state.dashboardSearch.trim()}"`);
+    resultCountEl.textContent = parts.join(' · ');
+  }
+
+  const hasActiveFilters = Boolean(
+    state.notifYearFilter || state.notifMonthFilter || state.dashboardMineral || state.dashboardEtapa ||
+    state.dashboardSearch.trim() || state.currentFilter !== 'all'
+  );
+
+  if (filteredTitles.length === 0) {
+    const emptyMessage = state.titles.length === 0
+      ? 'Aún no tienes títulos registrados. Agrégalos en Mis Títulos.'
+      : hasActiveFilters
+        ? 'No hay títulos que coincidan con los filtros seleccionados.'
+        : 'No hay títulos para mostrar.';
+    grid.innerHTML = `
+      <div class="col-span-full rounded-2xl border border-dashed border-line px-4 py-10 text-center text-slate-500">
+        ${icon(state.titles.length === 0 ? 'file-text' : 'search', 'mx-auto mb-3 h-10 w-10 opacity-30')}
+        <p class="text-sm">${escapeHtml(emptyMessage)}</p>
+        <div class="mt-4 flex flex-wrap justify-center gap-2">
+          ${hasActiveFilters ? `
+            <button class="btn-secondary min-h-10 py-2 text-xs" data-empty-action="clear" type="button">
+              ${icon('x', 'h-4 w-4')} Limpiar filtros
+            </button>
+          ` : ''}
+          ${state.titles.length > 0 && !state.isScanning ? `
+            <button class="btn-primary min-h-10 py-2 text-xs" data-empty-action="scan" type="button">
+              ${icon('refresh-cw', 'h-4 w-4')} Escanear ahora
+            </button>
+          ` : ''}
+        </div>
+      </div>
+    `;
+    bindGridActions(grid);
+    return;
+  }
+
+  grid.innerHTML = filteredTitles.map((title) => {
     const result = state.results.get(title);
+    if (state.isScanning && !result) return renderSkeletonCard();
     return renderTitleCard(title, result);
   }).join('');
-  
-  // Attach click events
-  grid.querySelectorAll('.title-card').forEach(card => {
-    card.addEventListener('click', (e) => {
-      if (e.target.closest('.card-action-btn')) return;
-      const placa = card.dataset.placa;
-      showTitleDetail(placa);
+
+  bindGridActions(grid);
+}
+
+function bindGridActions(grid) {
+  grid.querySelectorAll('[data-empty-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.emptyAction === 'clear') clearDashboardFilters();
+      else if (btn.dataset.emptyAction === 'scan') scrapeAll();
     });
   });
-  
-  grid.querySelectorAll('.card-scan-btn').forEach(btn => {
+
+  grid.querySelectorAll('.title-card:not(.skeleton-card)').forEach((card) => {
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('.card-action-btn') || e.target.closest('[data-empty-action]')) return;
+      const placa = card.dataset.placa;
+      if (placa) showTitleDetail(placa);
+    });
+    card.addEventListener('keydown', (e) => {
+      if (e.target !== card) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        const placa = card.dataset.placa;
+        if (placa) showTitleDetail(placa);
+      }
+    });
+  });
+
+  grid.querySelectorAll('.card-scan-btn').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const placa = btn.dataset.placa;
+      if (!placa || state.scanningTitles.has(placa)) return;
       btn.disabled = true;
-      btn.closest('.title-card')?.classList.add('scanning');
-      await scrapeTitle(placa);
+      state.scanningTitles.add(placa);
+      renderTitlesGrid();
+      showToast(`Escaneando ${placa}...`, 'info');
+      const data = await scrapeTitle(placa);
+      state.scanningTitles.delete(placa);
       renderTitlesGrid();
       updateStats();
       renderNotifications();
+      if (data?.error) showToast(`No se pudo escanear ${placa}: ${data.error}`, 'error');
+      else showToast(`${placa} escaneado`, 'success');
     });
   });
-  
-  grid.querySelectorAll('.pin-btn').forEach(btn => {
+
+  grid.querySelectorAll('.pin-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const placa = btn.dataset.placa;
-      if (state.pinnedTitles.has(placa)) {
-        state.pinnedTitles.delete(placa);
-      } else {
-        state.pinnedTitles.add(placa);
-      }
+      if (state.pinnedTitles.has(placa)) state.pinnedTitles.delete(placa);
+      else state.pinnedTitles.add(placa);
       persistResults();
       renderTitlesGrid();
     });
   });
-  
-  grid.querySelectorAll('.card-anm-btn').forEach(btn => {
+
+  grid.querySelectorAll('.card-anm-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const placa = btn.dataset.placa;
@@ -684,44 +1499,73 @@ function renderTitlesGrid() {
   });
 }
 
+function renderSkeletonCard() {
+  return `
+    <article class="title-card skeleton-card" aria-hidden="true">
+      <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0 flex-1 space-y-2">
+          <div class="skeleton h-5 w-28"></div>
+          <div class="skeleton h-3 w-40 max-w-full"></div>
+        </div>
+        <div class="skeleton h-5 w-20 rounded-full"></div>
+      </div>
+      <div class="mt-3 flex-1 space-y-2">
+        <div class="skeleton h-3 w-full"></div>
+        <div class="skeleton h-3 w-2/3"></div>
+      </div>
+      <div class="mt-3 flex items-center justify-between border-t border-line pt-3">
+        <div class="skeleton h-3 w-24"></div>
+        <div class="skeleton h-7 w-16"></div>
+      </div>
+    </article>
+  `;
+}
+
 function renderTitleCard(placa, result) {
   let statusClass = 'status-pending';
   let statusText = 'Sin escanear';
   let cardClass = '';
-  let bodyContent = '<span class="text-slate-500">Pendiente de escaneo</span>';
+  let bodyContent = `<span class="inline-flex items-center gap-1.5 text-slate-500">${icon('clock', 'h-3.5 w-3.5')} Pendiente de escaneo</span>`;
   let showNewBadge = false;
+  let visibleNotifications = [];
 
   if (result) {
     if (result.error) {
       statusClass = 'status-error';
       statusText = 'Error';
-      bodyContent = `<span class="break-words text-slate-400">Error: ${escapeHtml(result.error)}</span>`;
-    } else {
+      bodyContent = `<span class="inline-flex items-start gap-1.5 break-words text-slate-400">${icon('alert-circle', 'mt-0.5 h-3.5 w-3.5 shrink-0')} Error: ${escapeHtml(result.error)}</span>`;
+    } else if (isScannedResult(result)) {
       const unresolvedCount = getUnresolvedCount(result, placa);
-      const visibleNotifications = getFilteredNotifications(result, placa);
+      visibleNotifications = getFilteredNotifications(result, placa);
       const totalCount = visibleNotifications.length;
 
       if (unresolvedCount > 0) {
         statusClass = 'status-alert';
-        statusText = `${unresolvedCount} Alerta(s)`;
+        statusText = `${unresolvedCount} Alerta${unresolvedCount === 1 ? '' : 's'}`;
         cardClass = 'has-alerts';
-        showNewBadge = Boolean(visibleNotifications.some(n => n.isNew));
+        showNewBadge = visibleNotifications.some((n) => n.isNew && !state.resolvedNotifications.has(getNotificationId({ ...n, placa })));
 
-        bodyContent = `<span class="font-semibold text-red-300">⚠️ ${unresolvedCount} requerimiento(s) pendiente(s)</span>`;
+        bodyContent = `<span class="inline-flex items-center gap-1.5 font-semibold text-red-300">${icon('alert-triangle', 'h-3.5 w-3.5')} ${unresolvedCount} notificación(es) pendiente(s)</span>`;
         if (totalCount > unresolvedCount) {
-          bodyContent += `<br><span class="text-[11px] text-slate-500">(+${totalCount - unresolvedCount} resuelto(s))</span>`;
+          bodyContent += `<br><span class="text-[11px] text-slate-500">(+${totalCount - unresolvedCount} resuelta(s))</span>`;
         }
       } else {
         statusClass = 'status-clean';
         statusText = 'Sin novedad';
         cardClass = 'clean';
         if (totalCount > 0) {
-          bodyContent = `<span class="font-medium text-emerald-300">✅ Todos los ${totalCount} requerimientos resueltos</span>`;
+          bodyContent = `<span class="inline-flex items-center gap-1.5 font-medium text-emerald-300">${icon('circle-check', 'h-3.5 w-3.5')} Todas las ${totalCount} notificaciones resueltas</span>`;
         } else {
-          bodyContent = '<span class="font-medium text-emerald-300">✅ Sin notificaciones pendientes</span>';
+          bodyContent = `<span class="inline-flex items-center gap-1.5 font-medium text-emerald-300">${icon('circle-check', 'h-3.5 w-3.5')} Sin notificaciones pendientes</span>`;
         }
       }
     }
+  }
+
+  if (state.scanningTitles.has(placa)) {
+    statusClass = 'status-scanning';
+    statusText = 'Escaneando...';
+    cardClass = `${cardClass} scanning`.trim();
   }
 
   const tipo = result?.tipo || 'Título';
@@ -736,33 +1580,50 @@ function renderTitleCard(placa, result) {
       : '';
   const isPinned = state.pinnedTitles.has(placa);
   const placaSafe = escapeHtml(placa);
+  const yearBadge = state.notifYearFilter || getNotificationYear(visibleNotifications[0], result?.scrapedAt) || '';
+  const massCount = visibleNotifications.filter((n) => isMassNotification(n)).length;
+  const regional = visibleNotifications.map((n) => n['Punto atención regional']).find(Boolean) || '';
 
   return `
-    <article class="title-card ${cardClass} ${mineralClass}" data-placa="${placaSafe}">
+    <article class="title-card ${cardClass} ${mineralClass}" data-placa="${placaSafe}" tabindex="0" aria-label="Título ${placaSafe}">
       <div class="flex items-start justify-between gap-2">
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-1.5">
             <span class="title-card-placa">${placaSafe}</span>
-            <span class="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-300">${escapeHtml(tipo)}</span>
-            ${etapa ? `<span class="rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-slate-400">⚙️ ${escapeHtml(etapa)}</span>` : ''}
-            ${municipio ? `<span class="rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-slate-400">📍 ${escapeHtml(municipio)}</span>` : ''}
+            <span class="badge badge-neutral">${escapeHtml(tipo)}</span>
+            ${yearBadge ? `<span class="badge badge-brand">${escapeHtml(yearBadge)}</span>` : ''}
+            ${massCount > 0 ? `<span class="badge badge-mass">${icon('layers', 'h-3 w-3')} Auto masivo${massCount > 1 ? ` ×${massCount}` : ''}</span>` : ''}
           </div>
           ${titular ? `<p class="mt-1.5 truncate text-xs text-slate-400" title="${escapeHtml(titular)}">${escapeHtml(titular)}</p>` : ''}
+          ${(etapa || municipio || regional) ? `
+            <div class="notif-meta">
+              ${etapa ? `<span>${icon('layers', 'h-3 w-3')} ${escapeHtml(etapa)}</span>` : ''}
+              ${municipio ? `<span>${icon('map-pin', 'h-3 w-3')} ${escapeHtml(municipio)}</span>` : ''}
+              ${regional ? `<span>${icon('pin', 'h-3 w-3')} ${escapeHtml(regional)}</span>` : ''}
+            </div>
+          ` : ''}
         </div>
         <div class="flex shrink-0 flex-col items-end gap-1.5">
-          <button class="pin-btn inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-base leading-none transition hover:bg-white/5 sm:h-7 sm:w-7 ${isPinned ? 'opacity-100' : 'opacity-40 hover:opacity-80'}" data-placa="${placaSafe}" type="button" title="${isPinned ? 'Desfijar' : 'Fijar al inicio'}" aria-label="${isPinned ? 'Desfijar' : 'Fijar al inicio'}" aria-pressed="${isPinned}">📌</button>
+          <div class="flex items-center gap-1">
+            <button class="pin-btn inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition hover:bg-white/5 ${isPinned ? 'text-brand-light opacity-100' : 'text-slate-400 opacity-50 hover:opacity-100'}" data-placa="${placaSafe}" type="button" title="${isPinned ? 'Desfijar' : 'Fijar al inicio'}" aria-label="${isPinned ? 'Desfijar' : 'Fijar al inicio'}" aria-pressed="${isPinned}">
+              ${icon('pin', 'h-4 w-4')}
+            </button>
+            <button class="card-action-btn card-anm-btn" data-placa="${placaSafe}" type="button" title="Ver en ANM" aria-label="Ver ${placaSafe} en ANM">
+              ${icon('external-link', 'h-4 w-4')}
+            </button>
+          </div>
           <span class="status-badge ${statusClass}">${statusText}${showNewBadge ? ' <span class="new-badge">NEW</span>' : ''}</span>
         </div>
       </div>
       <div class="mt-3 flex-1 break-words text-xs leading-relaxed text-slate-400">${bodyContent}</div>
       <div class="mt-3 flex items-center justify-between gap-2 border-t border-line pt-3">
-        <span class="text-[11px] text-slate-500">${result ? timeAgo(result.scrapedAt) : ''}</span>
+        <span class="inline-flex items-center gap-1 text-[11px] text-slate-500">
+          ${icon('clock', 'h-3 w-3')}
+          ${result?.scrapedAt ? `Escaneado ${timeAgo(result.scrapedAt)}` : state.scanningTitles.has(placa) ? 'Escaneando...' : 'Sin escanear'}
+        </span>
         <div class="flex items-center gap-1.5">
           <button class="card-action-btn card-scan-btn" data-placa="${placaSafe}" type="button" title="Escanear" aria-label="Escanear ${placaSafe}">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-          </button>
-          <button class="card-action-btn card-anm-btn" data-placa="${placaSafe}" type="button" title="Ver en ANM" aria-label="Ver ${placaSafe} en ANM">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            ${icon('refresh-cw', 'h-4 w-4')}
           </button>
         </div>
       </div>
@@ -772,48 +1633,48 @@ function renderTitleCard(placa, result) {
 
 function renderTitlesList() {
   const list = document.getElementById('titles-list');
-  
+  if (!list) return;
+
   let titulosCount = 0;
   let aplicacionesCount = 0;
-  
-  // Filter by active tab and count
-  let filteredList = state.titles.filter(title => {
+
+  const filteredByTab = state.titles.filter((title) => {
     const result = state.results.get(title);
     const tipo = (result?.tipo || 'Título').toLowerCase();
-    
     if (tipo === 'aplicación') aplicacionesCount++;
     else titulosCount++;
-    
     if (state.currentTitlesTab === 'titulos') return tipo !== 'aplicación';
     if (state.currentTitlesTab === 'aplicaciones') return tipo === 'aplicación';
     return true;
   });
-  
-  // Count minerals
-  let todosCount = filteredList.length;
+
+  let filteredList = filteredByTab;
+  const todosCount = filteredList.length;
   let oroCount = 0;
   let esmCount = 0;
   let otrCount = 0;
-  
-  filteredList.forEach(title => {
+
+  filteredList.forEach((title) => {
     const result = state.results.get(title) || {};
     const min = (result.mineral || '').toLowerCase();
     if (min.includes('oro')) oroCount++;
     else if (min.includes('esmeralda')) esmCount++;
     else otrCount++;
   });
-  
-  const ctTodos = document.getElementById('count-todos');
-  const ctOro = document.getElementById('count-oro');
-  const ctEsm = document.getElementById('count-esm');
-  const ctOtr = document.getElementById('count-otr');
-  if (ctTodos) ctTodos.textContent = todosCount;
-  if (ctOro) ctOro.textContent = oroCount;
-  if (ctEsm) ctEsm.textContent = esmCount;
-  if (ctOtr) ctOtr.textContent = otrCount;
-  
+
+  const setCount = (id, value) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+  };
+  setCount('count-todos', todosCount);
+  setCount('count-oro', oroCount);
+  setCount('count-esm', esmCount);
+  setCount('count-otr', otrCount);
+  setCount('count-titulos', titulosCount);
+  setCount('count-aplicaciones', aplicacionesCount);
+
   if (state.currentMineralFilter && state.currentMineralFilter !== 'todos') {
-    filteredList = filteredList.filter(title => {
+    filteredList = filteredList.filter((title) => {
       const result = state.results.get(title) || {};
       const min = (result.mineral || '').toLowerCase();
       if (state.currentMineralFilter === 'oro') return min.includes('oro');
@@ -821,19 +1682,18 @@ function renderTitlesList() {
       return !min.includes('oro') && !min.includes('esmeralda');
     });
   }
-  
-  // Update counters
-  const tCount = document.getElementById('count-titulos');
-  if (tCount) tCount.textContent = titulosCount;
-  const aCount = document.getElementById('count-aplicaciones');
-  if (aCount) aCount.textContent = aplicacionesCount;
-  
+
   if (filteredList.length === 0) {
-    list.innerHTML = `<p class="rounded-xl border border-dashed border-line px-4 py-8 text-center text-sm text-slate-500">No hay ${state.currentTitlesTab === 'titulos' ? 'títulos' : 'aplicaciones'} para mostrar.</p>`;
+    list.innerHTML = `
+      <div class="rounded-2xl border border-dashed border-line px-4 py-8 text-center text-sm text-slate-500">
+        ${icon('file-text', 'mx-auto mb-2 h-8 w-8 opacity-30')}
+        No hay ${state.currentTitlesTab === 'titulos' ? 'títulos' : 'aplicaciones'} para mostrar.
+      </div>
+    `;
     return;
   }
-  
-  list.innerHTML = filteredList.map(title => {
+
+  list.innerHTML = filteredList.map((title) => {
     const result = state.results.get(title);
     const tipo = result?.tipo || 'Título';
     const titular = result?.titular || '';
@@ -845,14 +1705,14 @@ function renderTitlesList() {
     const isEsmeralda = mineral.includes('esmeralda');
     const isOtros = !isOro && !isEsmeralda && Boolean(mineral);
     const mineralClass = isOro ? 'mineral-gold' : isEsmeralda ? 'mineral-emerald' : '';
-    
+
     return `
     <div class="title-item ${mineralClass}">
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-2">
           <span class="font-mono text-sm font-semibold text-slate-100">${titleSafe}</span>
           <button class="toggle-tipo-btn" data-placa="${titleSafe}" data-tipo="${tipoSafe}" type="button" title="Cambiar a ${tipo.toLowerCase() === 'aplicación' ? 'Título' : 'Aplicación'}">
-            ${tipoSafe} 🔄
+            ${tipoSafe} ${icon('refresh-cw', 'h-3 w-3')}
           </button>
         </div>
         ${titular ? `<p class="mt-1 truncate text-xs text-slate-400" title="${titularSafe}">${titularSafe}</p>` : ''}
@@ -866,38 +1726,40 @@ function renderTitlesList() {
         </div>
         <div class="ml-auto flex items-center gap-1.5 sm:ml-0">
           <button class="card-action-btn card-scan-btn" data-placa="${titleSafe}" type="button" title="Escanear" aria-label="Escanear ${titleSafe}">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            ${icon('refresh-cw', 'h-4 w-4')}
           </button>
-          <button class="delete-btn" data-placa="${titleSafe}" type="button" title="Eliminar" aria-label="Eliminar ${titleSafe}">✕</button>
+          <button class="delete-btn" data-placa="${titleSafe}" type="button" title="Eliminar" aria-label="Eliminar ${titleSafe}">
+            ${icon('trash-2', 'h-4 w-4')}
+          </button>
         </div>
       </div>
     </div>
     `;
   }).join('');
-  
-  // Attach events
-  list.querySelectorAll('.delete-btn').forEach(btn => {
+
+  // Eventos de la lista
+  list.querySelectorAll('.delete-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const placa = btn.dataset.placa;
-      removeTitle(placa);
-    });
-  });
-  
-  list.querySelectorAll('.card-scan-btn').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const placa = btn.dataset.placa;
-      btn.disabled = true;
-      showToast(`Escaneando ${placa}...`, 'info');
-      await scrapeTitle(placa);
-      renderTitlesGrid();
-      updateStats();
-      renderNotifications();
-      renderTitlesList();
-      showToast(`${placa} escaneado`, 'success');
+      confirmRemoveTitle(btn.dataset.placa);
     });
   });
 
-  list.querySelectorAll('.assign-min-btn').forEach(btn => {
+  list.querySelectorAll('.card-scan-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const placa = btn.dataset.placa;
+      if (!placa || state.scanningTitles.has(placa)) return;
+      btn.disabled = true;
+      state.scanningTitles.add(placa);
+      showToast(`Escaneando ${placa}...`, 'info');
+      const data = await scrapeTitle(placa);
+      state.scanningTitles.delete(placa);
+      refreshAfterDataChange({ modal: false });
+      if (data?.error) showToast(`No se pudo escanear ${placa}: ${data.error}`, 'error');
+      else showToast(`${placa} escaneado`, 'success');
+    });
+  });
+
+  list.querySelectorAll('.assign-min-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const placa = btn.dataset.placa;
       const newMineral = btn.dataset.mineral;
@@ -905,19 +1767,14 @@ function renderTitlesList() {
       res.mineral = newMineral === 'otros' ? 'otros_minerales' : newMineral;
       res.userDefinedMineral = res.mineral;
       state.results.set(placa, res);
-      
-      // Save changes locally
       persistResults();
-      
-      // Update UI
       renderTitlesList();
       renderTitlesGrid();
-      
-      showToast(`${placa} reasignado a ${newMineral}`, 'success');
+      showToast(`${placa} reasignado a ${MINERAL_FILTER_LABELS[newMineral] || newMineral}`, 'success');
     });
   });
 
-  list.querySelectorAll('.toggle-tipo-btn').forEach(btn => {
+  list.querySelectorAll('.toggle-tipo-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const placa = btn.dataset.placa;
       const res = state.results.get(placa) || { hasNotifications: false, notifications: [] };
@@ -925,156 +1782,162 @@ function renderTitlesList() {
       res.tipo = isApp ? 'Título' : 'Aplicación';
       res.userDefinedTipo = res.tipo;
       state.results.set(placa, res);
-      
-      // Save changes locally
       persistResults();
-      
-      // Update UI
       renderTitlesList();
       renderTitlesGrid();
-      
       showToast(`${placa} cambiado a ${res.tipo}`, 'success');
     });
   });
 }
 
-function renderNotifications() {
-  const list = document.getElementById('notifications-list');
-  const notifications = [];
-  
-  state.results.forEach((result, placa) => {
-    if (result.hasNotifications && result.notifications) {
-      getFilteredNotifications(result, placa).forEach(notif => {
-        notifications.push({ placa, ...notif, scrapedAt: result.scrapedAt });
-      });
-    }
-  });
-  
-  notifications.sort((a, b) => {
-    const idA = getNotificationId(a);
-    const idB = getNotificationId(b);
-    const resA = state.resolvedNotifications.has(idA) ? 1 : 0;
-    const resB = state.resolvedNotifications.has(idB) ? 1 : 0;
-    
-    if (resA !== resB) return resA - resB; // Pendientes (0) antes que Resueltos (1)
-    
-    const dateA = new Date(a['Fecha de publicación'] || a['Fecha'] || a.scrapedAt || 0);
-    const dateB = new Date(b['Fecha de publicación'] || b['Fecha'] || b.scrapedAt || 0);
-    return dateB - dateA;
-  });
-  
-  const finalNotifications = notifications;
-  
-  if (finalNotifications.length === 0) {
-    const emptyMessage = state.notifYearFilter
-      ? `No hay notificaciones del año ${escapeHtml(state.notifYearFilter)}.`
-      : 'No hay notificaciones detectadas. Escanea tus títulos para verificar.';
-    list.innerHTML = `
-      <div class="rounded-2xl border border-dashed border-line px-4 py-12 text-center text-slate-500">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="mx-auto mb-3 h-12 w-12 opacity-30" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-        <p class="text-sm">${emptyMessage}</p>
-      </div>
-    `;
+// ═══════════════════════════════════════
+// Gestión de títulos: validar, agregar, eliminar con deshacer
+// ═══════════════════════════════════════
+
+function setAddTitleError(message = '') {
+  const el = document.getElementById('add-title-error');
+  if (!el) return;
+  el.textContent = message;
+  el.classList.toggle('hidden', !message);
+}
+
+async function addTitle(placa, { silent = false } = {}) {
+  const cleaned = String(placa || '').toUpperCase().trim();
+  if (!cleaned) {
+    return { ok: false, reason: 'empty', message: 'Ingresa una placa.' };
+  }
+  if (!PLACA_REGEX.test(cleaned)) {
+    return {
+      ok: false,
+      reason: 'format',
+      message: `"${cleaned}" no parece una placa válida. Usa letras, números y guiones (sin espacios ni símbolos).`
+    };
+  }
+  if (state.titles.some((t) => String(t).toUpperCase() === cleaned)) {
+    return { ok: false, reason: 'duplicate', message: `${cleaned} ya está en la lista.` };
+  }
+
+  state.titles.push(cleaned);
+
+  const tipo = state.currentTitlesTab === 'aplicaciones' ? 'Aplicación' : 'Título';
+  const existing = state.results.get(cleaned) || { hasNotifications: false, notifications: [] };
+  existing.tipo = tipo;
+  existing.userDefinedTipo = tipo;
+  state.results.set(cleaned, existing);
+
+  if (!silent) {
+    renderTitlesList();
+    renderTitlesGrid();
+    updateStats();
+    showToast(`${cleaned} agregado`, 'success');
+  }
+
+  await saveTitles(state.titles);
+  persistResults();
+  return { ok: true, placa: cleaned };
+}
+
+async function submitNewTitles() {
+  const input = document.getElementById('add-title-input');
+  if (!input) return;
+  const rawValues = input.value.split(',').map((v) => v.trim());
+  if (rawValues.every((v) => !v)) {
+    setAddTitleError('Ingresa una placa para agregar (por ejemplo, FAF-143).');
+    input.focus();
     return;
   }
-  list.innerHTML = finalNotifications.map((notif) => {
-    const content = notif.content || Object.entries(notif)
-      .filter(([k]) => !k.includes('_url') && !k.includes('_link') && k !== 'placa' && k !== 'scrapedAt' && k !== 'links' && k !== 'Resumen (Resuelve)' && k !== 'isNew' && k !== 'firstSeenAt')
-      .map(([k, v]) => `<strong>${escapeHtml(k)}:</strong> ${escapeHtml(v)}`)
-      .join('<br>');
-    
-    const links = [];
-    const linkLabels = {
-      Documento_url: 'Documento (PDF)',
-      'Auto Parme (Directo)_url': 'Auto Parme (PDF)',
-      Auto_Masivo_url: 'Auto masivo (PDF)',
-      'Auto Masivo_url': 'Auto masivo (PDF)'
-    };
-    // Collect all URLs from the notification
-    Object.entries(notif).forEach(([k, v]) => {
-      if ((k.includes('_url') || k.includes('_link')) && v) {
-        links.push({
-          text: k.replace('_url', '').replace('_link', ''),
-          label: linkLabels[k] || k.replace('_url', '').replace('_link', ''),
-          url: v
-        });
-      }
-    });
-    if (notif.links) {
-      notif.links.forEach(l => links.push(l));
-    }
-    
-    // Generate a summary/recommendation
-    const summaryData = generateSummary(notif);
-    const summary = summaryData.html;
-    let summaryClass = 'border-orange-500 bg-amber-400/10';
-    if (summaryData.type === 'info') summaryClass = 'border-blue-500 bg-blue-500/10';
-    if (summaryData.type === 'urgent') summaryClass = 'border-red-500 bg-red-500/10';
-    
-    const notifId = getNotificationId(notif);
-    const isResolved = state.resolvedNotifications.has(notifId);
-    const placaSafe = escapeHtml(notif.placa);
-    
-    return `
-      <article class="notification-item ${isResolved ? 'resolved-notif' : ''}">
-        <div class="flex flex-wrap items-center justify-between gap-2 ${isResolved ? 'line-through' : ''}">
-          <div class="flex min-w-0 flex-wrap items-center gap-2">
-            <span class="notification-placa">${placaSafe}</span>
-            ${notif.isNew && !isResolved ? `<span class="inline-flex items-center rounded-full bg-danger px-2 py-0.5 text-[10px] font-bold leading-tight text-white animate-badge-pulse">NUEVA${notif.firstSeenAt ? ' (' + timeAgo(notif.firstSeenAt) + ')' : ''}</span>` : ''}
-          </div>
-          <span class="shrink-0 text-[11px] text-slate-500">${formatDate(notif.scrapedAt)}</span>
-        </div>
-        <div class="mt-2.5 break-words text-sm leading-relaxed text-slate-300 ${isResolved ? 'line-through opacity-70' : ''}">${content}</div>
-        ${links.length > 0 ? `
-          <div class="mt-3 flex flex-wrap gap-2">
-            ${links.map(l => `
-              <a href="${escapeHtml(l.url)}" target="_blank" rel="noopener noreferrer" class="notification-link">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                ${escapeHtml(l.label || l.text || 'Descargar')}
-              </a>
-            `).join('')}
-          </div>
-        ` : ''}
-        <div class="mt-3 flex flex-wrap items-center gap-2">
-          <a href="${ANM_NOTIFICATIONS_URL}?field_pla_tit_min_value=${encodeURIComponent(notif.placa)}" target="_blank" rel="noopener noreferrer" class="anm-link-btn">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-            Ver en ANM
-          </a>
-          <button class="resolve-btn" data-id="${escapeHtml(notifId)}" type="button">
-            ${isResolved ? '✅ Marcar como pendiente' : '✅ Marcar como resuelto'}
-          </button>
-        </div>
-        ${summary ? `
-          <div class="mt-3 break-words rounded-xl border-l-[3px] p-3 text-xs leading-relaxed text-slate-200 ${summaryClass}">
-            <h5 class="mb-1.5 text-[11px] font-semibold uppercase tracking-wide opacity-80">📋 Análisis</h5>
-            <div>${summary}</div>
-          </div>
-        ` : ''}
-      </article>
-    `;
-  }).join('');
-  
-  list.querySelectorAll('.resolve-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      const id = e.currentTarget.dataset.id;
-      toggleResolveNotification(id);
-    });
+
+  const errors = [];
+  const added = [];
+  for (const raw of rawValues) {
+    if (!raw) continue;
+    const result = await addTitle(raw, { silent: true });
+    if (result.ok) added.push(result.placa);
+    else errors.push(result.message);
+  }
+
+  setAddTitleError(errors.join(' · '));
+
+  if (added.length > 0) {
+    input.value = '';
+    renderTitlesList();
+    renderTitlesGrid();
+    updateStats();
+    showToast(`${added.length === 1 ? `${added[0]} agregado` : `${added.length} títulos agregados`}`, 'success');
+    if (errors.length > 0) showToast('Algunas placas no se agregaron. Revisa el mensaje.', 'warning');
+  }
+}
+
+function confirmRemoveTitle(placa) {
+  const result = state.results.get(placa);
+  const pending = getUnresolvedCount(result, placa);
+  const detail = pending > 0
+    ? ` Tiene ${pending} notificación(es) pendiente(s) en el año activo.`
+    : '';
+  confirmAction({
+    title: 'Eliminar título',
+    message: `¿Eliminar ${placa} de tu lista de monitoreo?${detail} Podrás deshacerlo desde el aviso.`,
+    confirmText: 'Eliminar',
+    cancelText: 'Cancelar',
+    tone: 'danger',
+    iconName: 'trash-2'
+  }).then((confirmed) => {
+    if (confirmed) removeTitle(placa);
   });
 }
 
+async function removeTitle(placa) {
+  const index = state.titles.indexOf(placa);
+  if (index < 0) return;
+
+  const removedResult = state.results.get(placa);
+  let snapshot = null;
+  try {
+    snapshot = removedResult ? JSON.parse(JSON.stringify(removedResult)) : null;
+  } catch {
+    snapshot = removedResult || null;
+  }
+
+  state.titles.splice(index, 1);
+  state.results.delete(placa);
+
+  if (state.modalPlaca === placa) closeTitleDetail();
+  refreshAfterDataChange({ modal: false });
+  await saveTitles(state.titles);
+  persistResults();
+
+  showToast(`${placa} eliminado`, 'info', {
+    actionLabel: 'Deshacer',
+    duration: 9000,
+    onAction: async () => {
+      if (state.titles.some((t) => t.toUpperCase() === placa)) return;
+      const restoreIndex = Math.min(index, state.titles.length);
+      state.titles.splice(restoreIndex, 0, placa);
+      if (snapshot) state.results.set(placa, snapshot);
+      refreshAfterDataChange({ modal: false });
+      await saveTitles(state.titles);
+      persistResults();
+      showToast(`${placa} restaurado`, 'success');
+    }
+  });
+}
+
+// ═══════════════════════════════════════
+// Análisis automático de notificaciones
+// ═══════════════════════════════════════
+
 function generateSummary(notif) {
   const fullContent = (notif.content || JSON.stringify(notif)).toLowerCase();
-  const resuelveProp = notif['Resumen (Resuelve)'] ? notif['Resumen (Resuelve)'].toLowerCase() : '';
-  
-  // 1. Extract the "Actionable Block" (the text after dispone, resuelve, etc.)
+  const resuelveProp = notif['Resumen (Resuelve)'] ? String(notif['Resumen (Resuelve)']).toLowerCase() : '';
+
+  // 1. Extraer el bloque accionable (RESUELVE / DISPONE / RECOMENDACIONES)
   let actionableText = resuelveProp;
-  let source = 'RESUELVE EXTRACTADO';
-  
+  let source = 'RESUELVE EXTRAÍDO';
+
   if (!actionableText) {
-    // Try to find the actionable block in the full content
     const matchRecom = fullContent.match(/recomendaciones y otras disposiciones(?:[^a-zA-Z0-9]*)(.{10,500})/i);
     const matchDisp = fullContent.match(/(?:dispone|disposiciones|resuelve)(?:[^a-zA-Z0-9]*)(.{10,500})/i);
-    
+
     if (matchRecom) {
       actionableText = matchRecom[1];
       source = 'RECOMENDACIONES Y OTRAS DISPOSICIONES';
@@ -1082,21 +1945,19 @@ function generateSummary(notif) {
       actionableText = matchDisp[1];
       source = 'DISPOSICIONES';
     } else {
-      actionableText = fullContent; // Fallback to full content
+      actionableText = fullContent;
       source = 'CONTENIDO COMPLETO';
     }
   } else {
-    actionableText = notif['Resumen (Resuelve)'];
+    actionableText = String(notif['Resumen (Resuelve)']);
   }
-  
-  const summaries = [];
-  let alertType = 'warning'; // default yellow
-  let message = '';
-  
-  // Clean actionableText to search
+
+  let alertType = 'warning';
+  let label = 'Revisar';
+  let headline = '';
+
   let searchString = actionableText.toLowerCase();
-  
-  // Remove ignored phrases to prevent false positives (like boilerplate text)
+
   if (diccionario.ignorar && Array.isArray(diccionario.ignorar)) {
     for (const phrase of diccionario.ignorar) {
       if (phrase && phrase.trim() !== '') {
@@ -1105,23 +1966,20 @@ function generateSummary(notif) {
     }
   }
 
-  // Show what we extracted as the base for the analysis
-  const snippet = actionableText.length > 300 ? actionableText.substring(0, 300) + '...' : actionableText;
-  
-  // CLASSIFICATION LOGIC ON THE ACTIONABLE TEXT
+  const snippetRaw = actionableText.length > 300 ? actionableText.substring(0, 300) + '...' : actionableText;
+
   let foundCategory = null;
   let foundKeyword = null;
 
-  for (const word of diccionario.inmediato) {
+  for (const word of diccionario.inmediato || []) {
     if (searchString.includes(word.toLowerCase())) {
       foundCategory = 'inmediato';
       foundKeyword = word;
       break;
     }
   }
-
   if (!foundCategory) {
-    for (const word of diccionario.informativo) {
+    for (const word of diccionario.informativo || []) {
       if (searchString.includes(word.toLowerCase())) {
         foundCategory = 'informativo';
         foundKeyword = word;
@@ -1129,9 +1987,8 @@ function generateSummary(notif) {
       }
     }
   }
-
   if (!foundCategory) {
-    for (const word of diccionario.espera) {
+    for (const word of diccionario.espera || []) {
       if (searchString.includes(word.toLowerCase())) {
         foundCategory = 'espera';
         foundKeyword = word;
@@ -1142,377 +1999,1272 @@ function generateSummary(notif) {
 
   if (foundCategory === 'inmediato') {
     alertType = 'urgent';
-    message = `🔴 <strong>ACCIÓN INMEDIATA:</strong> Se detectó la palabra clave "${foundKeyword.toUpperCase()}".`;
+    label = 'Requiere acción';
+    const kw = escapeHtml(String(foundKeyword).toUpperCase());
+    headline = `<strong>Acción inmediata:</strong> se detectó la palabra clave “${kw}”.`;
     if (foundKeyword === 'bajo apremio de multa') {
-       message += ' REQUERIMIENTO BAJO APREMIO DE MULTA.';
+      headline += ' Requerimiento bajo apremio de multa.';
     } else if (foundKeyword === 'caducidad') {
-       message += ' Posible caducidad del título. Actúa inmediatamente.';
+      headline += ' Posible caducidad del título. Actúa inmediatamente.';
     } else {
-       message += ' Prepara los documentos o responde de inmediato.';
+      headline += ' Prepara los documentos o responde de inmediato.';
     }
   } else if (foundCategory === 'informativo') {
     alertType = 'info';
-    message = `🟢 <strong>CARÁCTER INFORMATIVO:</strong> Se detectó "${foundKeyword.toUpperCase()}". El documento da visto bueno. No requiere acciones inmediatas.`;
+    label = 'Informativa';
+    const kw = escapeHtml(String(foundKeyword).toUpperCase());
+    headline = `<strong>Carácter informativo:</strong> se detectó “${kw}”. El documento da visto bueno; no requiere acciones inmediatas.`;
   } else if (foundCategory === 'espera') {
     alertType = 'warning';
-    message = `🟡 <strong>ADVERTENCIA (PUEDE ESPERAR):</strong> Se detectó "${foundKeyword.toUpperCase()}". Trámite, pago o visita programada. Se requiere revisión.`;
+    label = 'Revisar';
+    const kw = escapeHtml(String(foundKeyword).toUpperCase());
+    headline = `<strong>Advertencia:</strong> se detectó “${kw}”. Trámite, pago o visita programada; conviene revisarla con calma.`;
   } else if (searchString.includes('auto') && searchString.includes('archivo')) {
     alertType = 'warning';
-    message = '🟡 <strong>ADVERTENCIA:</strong> Auto de archivo detectado. Revisa si procede recurso de reposición.';
+    label = 'Revisar';
+    headline = '<strong>Advertencia:</strong> auto de archivo detectado. Revisa si procede recurso de reposición.';
+  } else if (source !== 'CONTENIDO COMPLETO') {
+    alertType = 'warning';
+    label = 'Revisar';
+    headline = '<strong>Advertencia:</strong> se encontraron disposiciones específicas. Revisa el fragmento extraído.';
   } else {
-    // If no keyword is found but we extracted a DISPONE block
-    if (source !== 'CONTENIDO COMPLETO') {
-       alertType = 'warning';
-       message = '🟡 <strong>ADVERTENCIA:</strong> Se encontraron disposiciones específicas. Revisar el fragmento extraído.';
-    } else {
-       alertType = 'warning';
-       message = '🟡 <strong>ADVERTENCIA:</strong> Notificación general. Revisa el documento adjunto en la plataforma ANM.';
-    }
+    alertType = 'warning';
+    label = 'Revisar';
+    headline = '<strong>Advertencia:</strong> notificación general. Revisa el documento adjunto en la plataforma ANM.';
   }
 
-  // Calculate days remaining if urgent
+  // 2. Detectar plazo (días o meses)
   let daysAmount = 0;
+  let termPlain = '';
   const daysMatch = searchString.match(/(?:(\d+)|(treinta|veinte|quince|diez|cinco|ocho|tres|un))\s*\(?\d*\)?\s*d[ií]as/i);
   if (daysMatch) {
     if (daysMatch[1]) {
-      daysAmount = parseInt(daysMatch[1]);
+      daysAmount = parseInt(daysMatch[1], 10);
     } else if (daysMatch[2]) {
-      const words = { 'treinta': 30, 'veinte': 20, 'quince': 15, 'diez': 10, 'ocho': 8, 'cinco': 5, 'tres': 3, 'un': 1 };
+      const words = { treinta: 30, veinte: 20, quince: 15, diez: 10, ocho: 8, cinco: 5, tres: 3, un: 1 };
       daysAmount = words[daysMatch[2].toLowerCase()] || 0;
     }
+    if (daysAmount > 0) termPlain = `${daysAmount} días`;
   }
-
-  let extraWarning = '';
-  if (alertType === 'urgent' && daysAmount > 0) {
-    const notifDateStr = notif['Fecha de publicación'] || notif['Fecha'] || null;
-    if (notifDateStr) {
-      const nDate = new Date(notifDateStr);
-      // For calendar days (starts next day)
-      let calDate = new Date(nDate);
-      calDate.setDate(calDate.getDate() + daysAmount);
-      // Move to next business day if it falls on weekend
-      if (calDate.getDay() === 0) calDate.setDate(calDate.getDate() + 1); // Sunday -> Monday
-      if (calDate.getDay() === 6) calDate.setDate(calDate.getDate() + 2); // Saturday -> Monday
-      
-      // For business days (starts next day)
-      let busDate = new Date(nDate);
-      let addedDays = 0;
-      while(addedDays < daysAmount) {
-        busDate.setDate(busDate.getDate() + 1);
-        if (busDate.getDay() !== 0 && busDate.getDay() !== 6) {
-          addedDays++;
-        }
+  if (!daysAmount) {
+    const monthsMatch = searchString.match(/(?:(\d+)|(un|uno|dos|tres|cuatro|cinco|seis))\s*\(?\d*\)?\s*mes(?:es)?/i);
+    if (monthsMatch) {
+      let months = 0;
+      if (monthsMatch[1]) months = parseInt(monthsMatch[1], 10);
+      else if (monthsMatch[2]) {
+        const words = { un: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6 };
+        months = words[monthsMatch[2].toLowerCase()] || 0;
       }
-      
-      const today = new Date();
-      const timeDiffCal = calDate.getTime() - today.getTime();
-      const remainingCal = Math.ceil(timeDiffCal / (1000 * 3600 * 24));
-      
-      const timeDiffBus = busDate.getTime() - today.getTime();
-      const remainingBus = Math.ceil(timeDiffBus / (1000 * 3600 * 24));
-      
-      let remText = `<ul style="margin-top:5px; margin-bottom:0; padding-left:20px;">`;
-      if (remainingCal > 0) {
-        remText += `<li>Si son <strong>días calendario</strong>: Vence aprox. el <strong>${calDate.toLocaleDateString()}</strong> (faltan ${remainingCal} días).</li>`;
-      } else {
-        remText += `<li>Si son <strong>días calendario</strong>: <span style="color:var(--accent-red); font-weight:bold;">¡VENCIDO!</span> (era el ${calDate.toLocaleDateString()}).</li>`;
+      if (months > 0) {
+        daysAmount = months * 30;
+        termPlain = `${months} ${months === 1 ? 'mes' : 'meses'} (aprox. ${daysAmount} días)`;
       }
-      
-      if (remainingBus > 0) {
-        remText += `<li>Si son <strong>días hábiles</strong>: Vence aprox. el <strong>${busDate.toLocaleDateString()}</strong> (faltan ${remainingBus} días).</li>`;
-      } else {
-        remText += `<li>Si son <strong>días hábiles</strong>: <span style="color:var(--accent-red); font-weight:bold;">¡VENCIDO!</span> (era el ${busDate.toLocaleDateString()}).</li>`;
-      }
-      remText += `</ul>`;
-      
-      extraWarning = `<br><br>⏳ <strong>Plazo detectado:</strong> ${daysAmount} días (desde la publicación el ${nDate.toLocaleDateString()}).<br> ${remText}<br><em style="font-size:0.85em; color:var(--text-secondary);">Nota: Las fechas exactas pueden variar por festivos de ley.</em>`;
-    } else {
-      extraWarning = `<br><br>⏳ <strong>Plazo detectado:</strong> ${daysAmount} días.`;
     }
   }
 
-  // Always show the extracted snippet and the action message
-  summaries.push(`<strong>Fragmento analizado (${source}):</strong><br><em style="color:var(--text-secondary);">"...${snippet}..."</em>`);
-  summaries.push(message + extraWarning);
+  let deadlineHtml = '';
+  let deadlinePlain = '';
+  if (daysAmount > 0) {
+    const notifDate = getNotificationDate(notif);
+    if (notifDate) {
+      const calDate = new Date(notifDate);
+      calDate.setDate(calDate.getDate() + daysAmount);
+      if (calDate.getDay() === 0) calDate.setDate(calDate.getDate() + 1);
+      if (calDate.getDay() === 6) calDate.setDate(calDate.getDate() + 2);
 
-  return { html: summaries.join('<br><br>'), type: alertType };
+      const busDate = new Date(notifDate);
+      let addedDays = 0;
+      while (addedDays < daysAmount) {
+        busDate.setDate(busDate.getDate() + 1);
+        if (busDate.getDay() !== 0 && busDate.getDay() !== 6) addedDays++;
+      }
+
+      const today = new Date();
+      const remainingCal = Math.ceil((calDate.getTime() - today.getTime()) / (1000 * 3600 * 24));
+      const remainingBus = Math.ceil((busDate.getTime() - today.getTime()) / (1000 * 3600 * 24));
+      const calLabel = calDate.toLocaleDateString('es-CO', { day: '2-digit', month: 'short', year: 'numeric' });
+      const busLabel = busDate.toLocaleDateString('es-CO', { day: '2-digit', month: 'short', year: 'numeric' });
+      const publishedLabel = formatShortDate(notifDate);
+
+      const calLine = remainingCal > 0
+        ? `Si son <strong>días calendario</strong>: vence aprox. el <strong>${calLabel}</strong> (faltan ${remainingCal} días).`
+        : `Si son <strong>días calendario</strong>: <span class="overdue">¡Vencido!</span> (era el ${calLabel}).`;
+      const busLine = remainingBus > 0
+        ? `Si son <strong>días hábiles</strong>: vence aprox. el <strong>${busLabel}</strong> (faltan ${remainingBus} días).`
+        : `Si son <strong>días hábiles</strong>: <span class="overdue">¡Vencido!</span> (era el ${busLabel}).`;
+
+      deadlineHtml = `
+        <strong>Plazo detectado:</strong> ${escapeHtml(termPlain)} desde la publicación del ${escapeHtml(publishedLabel)}.
+        <ul>
+          <li>${calLine}</li>
+          <li>${busLine}</li>
+        </ul>
+        <p class="mt-1 text-[11px] opacity-80">Las fechas exactas pueden variar por festivos de ley.</p>
+      `;
+      deadlinePlain = `Plazo: ${termPlain} desde ${publishedLabel}. Calendario: ${remainingCal > 0 ? `vence ${calLabel} (faltan ${remainingCal} días)` : `vencido (${calLabel})`}. Hábiles: ${remainingBus > 0 ? `vence ${busLabel} (faltan ${remainingBus} días)` : `vencido (${busLabel})`}.`;
+    } else {
+      deadlineHtml = `<strong>Plazo detectado:</strong> ${escapeHtml(termPlain)}.`;
+      deadlinePlain = `Plazo: ${termPlain}.`;
+    }
+  }
+
+  const resumenRaw = String(notif['Resumen (Resuelve)'] || '').trim();
+  const resumenLong = resumenRaw.length > 320
+    ? resumenRaw.slice(0, 1400) + (resumenRaw.length > 1400 ? '…' : '')
+    : '';
+
+  return {
+    type: alertType,
+    label,
+    headline,
+    deadlineHtml,
+    deadlinePlain,
+    snippet: snippetRaw,
+    snippetHtml: escapeHtml(snippetRaw),
+    source,
+    resumenRaw,
+    resumenLong,
+    html: `<strong>Fragmento analizado (${escapeHtml(source)}):</strong><br><em>“…${escapeHtml(snippetRaw)}…”</em><br><br>${headline}${deadlinePlain ? `<br><br>${deadlinePlain}` : ''}`
+  };
 }
 
-function showTitleDetail(placa) {
-  const result = state.results.get(placa);
-  const modal = document.getElementById('detail-modal');
-  const title = document.getElementById('modal-title');
-  const body = document.getElementById('modal-body');
-  
-  title.textContent = `Título: ${placa}`;
-  
-  let content = `
-    <div class="modal-section">
-      <h4>Información del Título</h4>
-      <p class="break-all font-mono text-xl font-bold text-amber-400">${escapeHtml(placa)}</p>
+function enrichNotification(notif, placa, result) {
+  const id = getNotificationId({ ...notif, placa });
+  const date = getNotificationDate(notif, result?.scrapedAt || '');
+  return {
+    ...notif,
+    placa,
+    _id: id,
+    _resolved: state.resolvedNotifications.has(id),
+    _mass: isMassNotification(notif),
+    _date: date,
+    _dateMs: date ? date.getTime() : 0,
+    _scrapedAt: result?.scrapedAt || ''
+  };
+}
+
+function getAllEnrichedNotificationsInYear() {
+  const all = [];
+  state.results.forEach((result, placa) => {
+    if (!result?.hasNotifications || !Array.isArray(result.notifications)) return;
+    getFilteredNotifications(result, placa).forEach((notif) => {
+      all.push(enrichNotification(notif, placa, result));
+    });
+  });
+  return all;
+}
+
+function applyNotificationFilters(all) {
+  let list = all;
+  if (state.notifQuickFilter === 'pending') list = list.filter((n) => !n._resolved);
+  else if (state.notifQuickFilter === 'mass') list = list.filter((n) => n._mass);
+  else if (state.notifQuickFilter === 'resolved') list = list.filter((n) => n._resolved);
+
+  const query = state.notifSearch.trim().toLowerCase();
+  if (query) {
+    list = list.filter((n) => {
+      const haystack = [
+        n.placa,
+        n['Tipo notificación'],
+        n['Tipo notificacion'],
+        n['Punto atención regional'],
+        n['Número'],
+        n['Numero'],
+        n['Fecha de publicación'],
+        n['Placa título minero'],
+        n['Resumen (Resuelve)'],
+        n.content
+      ].filter(Boolean).join(' ').toLowerCase();
+      return haystack.includes(query);
+    });
+  }
+  return list;
+}
+
+function getNotificationsView() {
+  const all = getAllEnrichedNotificationsInYear();
+  const counts = {
+    all: all.length,
+    pending: all.filter((n) => !n._resolved).length,
+    mass: all.filter((n) => n._mass).length,
+    resolved: all.filter((n) => n._resolved).length
+  };
+  const filtered = applyNotificationFilters(all);
+  return { all, filtered, counts };
+}
+
+function renderActionBox(notif, summaryData, isResolved) {
+  const boxClass = isResolved ? 'resolved' : summaryData.type;
+  const label = isResolved ? 'Resuelta' : summaryData.label;
+  const iconName = isResolved
+    ? 'circle-check'
+    : summaryData.type === 'urgent'
+      ? 'alert-triangle'
+      : summaryData.type === 'info'
+        ? 'info'
+        : 'clock';
+  const body = isResolved
+    ? '<div>Marcada como resuelta en ANNA. El análisis del documento sigue disponible abajo.</div>'
+    : `<div>${summaryData.headline}</div>${summaryData.deadlineHtml ? `<div class="deadline-note">${summaryData.deadlineHtml}</div>` : ''}`;
+  return `
+    <div class="notif-action-box ${boxClass}">
+      <span class="notif-action-label">${icon(iconName, 'h-3.5 w-3.5')} ${escapeHtml(label)}</span>
+      ${body}
     </div>
   `;
-  
-  if (result) {
-    const allNotifications = Array.isArray(result.notifications) ? result.notifications : [];
-    const visibleNotifications = getFilteredNotifications(result, placa);
-    const yearLabel = state.notifYearFilter ? ` en ${escapeHtml(state.notifYearFilter)}` : '';
-    const notifStatus = allNotifications.length === 0
-      ? '<span class="text-green-400">✅ Sin notificaciones</span>'
-      : visibleNotifications.length === 0 && state.notifYearFilter
-        ? `<span class="font-semibold text-slate-400">Sin notificaciones${yearLabel}</span>`
-        : `<span class="font-semibold text-red-400">⚠️ ${visibleNotifications.length} encontrada(s)${yearLabel}</span>`;
+}
 
-    content += `
-      <div class="modal-section">
-        <h4>Estado del Escaneo</h4>
-        <p>Último escaneo: ${formatDate(result.scrapedAt)}</p>
-        <p>Notificaciones: ${notifStatus}</p>
+function renderNotificationDetails(notif, summaryData) {
+  const tipo = notif['Tipo notificación'] || notif['Tipo notificacion'] || (notif._mass ? 'Auto masivo' : '');
+  const fields = [];
+  const addField = (label, value) => {
+    const v = String(value ?? '').trim();
+    if (v) fields.push([label, v]);
+  };
+  addField('Fecha de publicación', formatShortDate(notif['Fecha de publicación'] || notif['Fecha'] || ''));
+  addField('Tipo', tipo);
+  addField('Número', notif['Número'] || notif['Numero']);
+  addField('Regional', notif['Punto atención regional']);
+  const placasDoc = String(notif['Placa título minero'] || '').trim();
+  if (placasDoc && placasDoc.toUpperCase() !== String(notif.placa || '').toUpperCase()) {
+    addField('Placas en el documento', placasDoc.length > 220 ? `${placasDoc.slice(0, 220)}…` : placasDoc);
+  }
+  addField('Fuente del análisis', summaryData.source);
+
+  let html = '';
+  if (fields.length > 0) {
+    html += `<dl class="notif-fields">${fields.map(([k, v]) => `
+      <div><dt>${escapeHtml(k)}:</dt><dd>${escapeHtml(v)}</dd></div>
+    `).join('')}</dl>`;
+  }
+  if (summaryData.snippet) {
+    html += `<p><strong>Fragmento analizado (${escapeHtml(summaryData.source)}):</strong><br><em>“…${summaryData.snippetHtml}…”</em></p>`;
+  }
+  if (summaryData.resumenLong && summaryData.resumenRaw.length > 320) {
+    html += `<p><strong>Resumen del documento:</strong> ${escapeHtml(summaryData.resumenLong)}</p>`;
+  }
+  if (!html) html = '<p>Sin datos adicionales del documento.</p>';
+
+  return `
+    <details class="notif-details">
+      <summary>Ver análisis y datos del documento</summary>
+      <div class="notif-details-body">${html}</div>
+    </details>
+  `;
+}
+
+function buildNotificationCard(notif, { modal = false, hidePlaca = false, showDetails = true } = {}) {
+  const summaryData = generateSummary(notif);
+  const id = notif._id || getNotificationId(notif);
+  const placa = notif.placa || '';
+  const isResolved = notif._resolved ?? state.resolvedNotifications.has(id);
+  const mass = notif._mass ?? isMassNotification(notif);
+  const tipo = notif['Tipo notificación'] || notif['Tipo notificacion'] || (mass ? 'Auto masivo' : 'Notificación');
+  const numero = notif['Número'] || notif['Numero'] || '';
+  const regional = notif['Punto atención regional'] || '';
+  const rawDate = notif['Fecha de publicación'] || notif['Fecha'] || notif._scrapedAt || '';
+  const dateObj = notif._date || getNotificationDate(notif, notif._scrapedAt);
+  const exact = dateObj ? formatShortDate(dateObj) : formatShortDate(rawDate);
+  const rel = dateObj ? timeAgo(dateObj) : '';
+  const year = getNotificationYear(notif, notif._scrapedAt) || (dateObj ? String(dateObj.getFullYear()) : '');
+  const placaSafe = escapeHtml(placa);
+  const idSafe = escapeHtml(id);
+  const tipoLower = tipo.toLowerCase();
+  const typeBadge = mass
+    ? `<span class="badge badge-mass">${icon('layers', 'h-3 w-3')} ${escapeHtml(tipoLower.includes('masiv') ? tipo : 'Auto masivo')}</span>`
+    : `<span class="badge ${tipoLower.includes('estado') ? 'badge-info' : 'badge-neutral'}">${escapeHtml(tipo)}</span>`;
+  const isNew = Boolean(notif.isNew && !isResolved);
+  const resolveBtnClass = modal ? 'resolve-btn-modal' : 'resolve-btn';
+  const linksHtml = renderNotificationLinksHtml(notif, { compact: modal });
+  const detailsHtml = showDetails ? renderNotificationDetails(notif, summaryData) : '';
+
+  return `
+    <article class="notification-item ${isResolved ? 'resolved-notif' : ''}" data-id="${idSafe}">
+      <div class="notif-header">
+        <div class="notif-title-row">
+          ${hidePlaca ? '' : `<span class="notification-placa">${placaSafe}</span>`}
+          ${year ? `<span class="badge badge-brand">${escapeHtml(year)}</span>` : ''}
+          ${typeBadge}
+          ${isNew ? `<span class="badge badge-new">NUEVA${notif.firstSeenAt ? ` (${escapeHtml(timeAgo(notif.firstSeenAt))})` : ''}</span>` : ''}
+          ${isResolved ? `<span class="badge badge-success">${icon('circle-check', 'h-3 w-3')} Resuelta</span>` : ''}
+        </div>
+        <div class="shrink-0 text-right text-[11px] leading-tight">
+          ${rel ? `<div class="font-medium text-slate-300">${escapeHtml(rel)}</div>` : ''}
+          <div class="text-slate-500">${escapeHtml(exact)}</div>
+        </div>
+      </div>
+
+      ${(numero || regional || placa) ? `
+        <div class="notif-meta">
+          ${numero ? `<span>${icon('file-text', 'h-3 w-3')} ${escapeHtml(numero)}</span>` : ''}
+          ${regional ? `<span>${icon('map-pin', 'h-3 w-3')} ${escapeHtml(regional)}</span>` : ''}
+          ${(modal && placa) ? `<span>${icon('file-text', 'h-3 w-3')} ${placaSafe}</span>` : ''}
+        </div>
+      ` : ''}
+
+      ${renderActionBox(notif, summaryData, isResolved)}
+      ${detailsHtml}
+      ${linksHtml ? `<div class="notif-links">${linksHtml}</div>` : ''}
+
+      <div class="notif-footer">
+        <a href="${ANM_NOTIFICATIONS_URL}?field_pla_tit_min_value=${encodeURIComponent(placa)}" target="_blank" rel="noopener noreferrer" class="anm-link-btn">
+          ${icon('external-link', 'h-3.5 w-3.5')}
+          Ver en ANM
+        </a>
+        <button class="${resolveBtnClass}" data-id="${idSafe}" data-placa="${placaSafe}" type="button">
+          ${icon(isResolved ? 'history' : 'check', 'h-3.5 w-3.5')}
+          ${isResolved ? 'Marcar como pendiente' : 'Marcar como resuelta'}
+        </button>
+      </div>
+    </article>
+  `;
+}
+
+function syncNotifFilterUi(view, filteredCount) {
+  document.querySelectorAll('.notif-quick-btn').forEach((btn) => {
+    btn.classList.toggle('active', (btn.dataset.quickFilter || 'all') === state.notifQuickFilter);
+  });
+  document.querySelectorAll('[data-quick-count]').forEach((el) => {
+    const key = el.dataset.quickCount;
+    el.textContent = view.counts[key] ?? 0;
+  });
+  const clearBtn = document.getElementById('clear-notif-filters');
+  const hasFilters = Boolean(state.notifSearch.trim() || state.notifQuickFilter !== 'all' || state.notifYearFilter || state.notifMonthFilter);
+  clearBtn?.classList.toggle('hidden', !hasFilters);
+
+  const countEl = document.getElementById('notifications-result-count');
+  if (countEl) {
+    let text = `Mostrando ${filteredCount} de ${view.all.length} notificaciones`;
+    if (state.notifYearFilter) text += ` de ${state.notifYearFilter}`;
+    if (state.notifMonthFilter) text += ` · ${new Date(2026, Number(state.notifMonthFilter) - 1, 1).toLocaleDateString('es-CO', { month: 'long' })}`;
+    if (state.notifSearch.trim()) text += ` para "${state.notifSearch.trim()}"`;
+    const quickLabels = { pending: 'pendientes', mass: 'autos masivos', resolved: 'resueltas' };
+    if (state.notifQuickFilter !== 'all') text += ` · ${quickLabels[state.notifQuickFilter] || state.notifQuickFilter}`;
+    countEl.textContent = text;
+  }
+}
+
+function bindNotificationListActions(list) {
+  list.querySelectorAll('.resolve-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleResolveNotification(btn.dataset.id);
+    });
+  });
+  list.querySelectorAll('[data-clear-notif-filters]').forEach((btn) => {
+    btn.addEventListener('click', clearNotificationFilters);
+  });
+}
+
+function renderNotifications() {
+  const list = document.getElementById('notifications-list');
+  if (!list) return;
+
+  const view = getNotificationsView();
+  syncNotifFilterUi(view, view.filtered.length);
+
+  if (view.all.length === 0) {
+    const emptyMessage = state.notifYearFilter
+      ? `No hay notificaciones${state.notifMonthFilter ? ` de ${new Date(2026, Number(state.notifMonthFilter) - 1, 1).toLocaleDateString('es-CO', { month: 'long' })}` : ''} del año ${escapeHtml(state.notifYearFilter)}.`
+      : 'No hay notificaciones detectadas. Escanea tus títulos para verificar.';
+    list.innerHTML = `
+      <div class="rounded-2xl border border-dashed border-line px-4 py-12 text-center text-slate-500">
+        ${icon('bell', 'mx-auto mb-3 h-12 w-12 opacity-30')}
+        <p class="text-sm">${emptyMessage}</p>
+        ${state.notifYearFilter || state.notifMonthFilter ? `
+          <button class="btn-secondary mx-auto mt-4 min-h-10 py-2 text-xs" data-clear-notif-filters type="button">
+            ${icon('x', 'h-4 w-4')} Ver todos los años
+          </button>
+        ` : ''}
       </div>
     `;
-    
-    if (allNotifications.length > 0) {
-      const totalCount = visibleNotifications.length;
-      const resueltosCount = visibleNotifications.filter(n => state.resolvedNotifications.has(getNotificationId({ ...n, placa }))).length;
-      const pendientesCount = totalCount - resueltosCount;
-      const nuevosCount = visibleNotifications.filter(n => n.isNew && !state.resolvedNotifications.has(getNotificationId({ ...n, placa }))).length;
+    bindNotificationListActions(list);
+    return;
+  }
 
-      content += `
-        ${totalCount > 0 ? `
-        <div class="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-line bg-white/[0.03] px-3 py-2.5 text-xs font-semibold">
-          <span class="inline-flex items-center gap-1.5 text-red-400">🔴 Pendientes: ${pendientesCount}</span>
-          <span class="inline-flex items-center gap-1.5 text-amber-400">🟡 Nuevos: ${nuevosCount}</span>
-          <span class="inline-flex items-center gap-1.5 text-green-400">🟢 Resueltos: ${resueltosCount}</span>
-        </div>
-        <div class="modal-section">
-          <h4>Notificaciones Detectadas${yearLabel}</h4>
-          ${[...visibleNotifications].sort((a, b) => {
-            const idA = getNotificationId({ ...a, placa });
-            const idB = getNotificationId({ ...b, placa });
-            const resA = state.resolvedNotifications.has(idA) ? 1 : 0;
-            const resB = state.resolvedNotifications.has(idB) ? 1 : 0;
-            if (resA !== resB) return resA - resB;
-            const dateA = new Date(a['Fecha de publicación'] || a['Fecha'] || result.scrapedAt || 0);
-            const dateB = new Date(b['Fecha de publicación'] || b['Fecha'] || result.scrapedAt || 0);
-            return dateB - dateA;
-          }).map(n => {
-            const text = n.content || Object.entries(n)
-              .filter(([k]) => !k.includes('_url') && !k.includes('_link') && k !== 'links')
-              .map(([k, v]) => `<strong>${escapeHtml(k)}:</strong> ${escapeHtml(v)}`)
-              .join('<br>');
-              
-            // Extract links for this specific notification
-            const nLinks = [];
-            const modalLinkLabels = {
-              Documento_url: 'Documento (PDF)',
-              'Auto Parme (Directo)_url': 'Auto Parme (PDF)',
-              'Auto Masivo_url': 'Auto masivo (PDF)'
-            };
-            Object.entries(n).forEach(([k, v]) => {
-              if ((k.includes('_url') || k.includes('_link')) && v) {
-                nLinks.push({
-                  text: k.replace('_url', '').replace('_link', ''),
-                  label: modalLinkLabels[k] || k.replace('_url', '').replace('_link', ''),
-                  url: v
-                });
-              }
-            });
-            if (n.links) n.links.forEach(l => nLinks.push(l));
-            
-            const notifId = getNotificationId({ ...n, placa });
-            const isResolved = state.resolvedNotifications.has(notifId);
-            
-            const linksHtml = nLinks.map(l => `
-              <a href="${escapeHtml(l.url)}" target="_blank" rel="noopener noreferrer" class="notification-link">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                ${escapeHtml(l.label || l.text || 'Documento')}
-              </a>
-            `).join('');
+  if (view.filtered.length === 0) {
+    list.innerHTML = `
+      <div class="rounded-2xl border border-dashed border-line px-4 py-12 text-center text-slate-500">
+        ${icon('search', 'mx-auto mb-3 h-12 w-12 opacity-30')}
+        <p class="text-sm">No hay notificaciones que coincidan con la búsqueda o los filtros.</p>
+        <button class="btn-secondary mx-auto mt-4 min-h-10 py-2 text-xs" data-clear-notif-filters type="button">
+          ${icon('x', 'h-4 w-4')} Limpiar filtros
+        </button>
+      </div>
+    `;
+    bindNotificationListActions(list);
+    return;
+  }
 
-            const summaryData = generateSummary(n);
-            let summaryClass = 'border-orange-500 bg-amber-400/10';
-            if (summaryData.type === 'info') summaryClass = 'border-blue-500 bg-blue-500/10';
-            if (summaryData.type === 'urgent') summaryClass = 'border-red-500 bg-red-500/10';
+  // Agrupar por mes/año, con los grupos más recientes primero.
+  const groupMap = new Map();
+  view.filtered.forEach((notif) => {
+    const info = getMonthGroupInfo(notif._date);
+    if (!groupMap.has(info.key)) groupMap.set(info.key, { ...info, items: [] });
+    groupMap.get(info.key).items.push(notif);
+  });
+  const groups = [...groupMap.values()].sort((a, b) => b.timestamp - a.timestamp);
+  groups.forEach((group) => {
+    group.items.sort((a, b) => {
+      const resA = a._resolved ? 1 : 0;
+      const resB = b._resolved ? 1 : 0;
+      if (resA !== resB) return resA - resB;
+      return b._dateMs - a._dateMs;
+    });
+  });
 
-            return `
-              <div class="notification-item-block mb-3 rounded-xl border-l-4 border-amber-500 bg-red-500/5 p-3 transition ${isResolved ? 'opacity-60 grayscale' : ''}">
-                <div class="break-words text-xs leading-relaxed text-slate-300 ${isResolved ? 'line-through' : ''}">${text}</div>
-                <div class="mt-2.5 flex flex-wrap items-center gap-2">
-                  ${linksHtml}
-                  <button class="resolve-btn-modal" data-id="${escapeHtml(notifId)}" data-placa="${escapeHtml(placa)}" type="button">
-                    ${isResolved ? '✅ Marcar como pendiente' : '✅ Marcar como resuelto'}
-                  </button>
-                </div>
-                <div class="mt-3 break-words rounded-lg border-l-[3px] p-3 text-xs leading-relaxed text-slate-200 ${summaryClass} ${isResolved ? 'opacity-60 grayscale' : ''}">
-                  <h5 class="mb-1.5 text-[11px] font-semibold uppercase tracking-wide opacity-80">📋 Análisis / Qué hacer</h5>
-                  <div>${summaryData.html}</div>
-                </div>
-              </div>
-            `;
-          }).join('')}
-        </div>
-        ` : `
-        <div class="mb-3 rounded-xl border border-dashed border-line px-4 py-6 text-center text-xs text-slate-500">
-          No hay notificaciones${yearLabel}. Hay ${allNotifications.length} notificación(es) en otros años; cambia el filtro de año para verlas.
-        </div>
-        `}
-      `;
+  list.innerHTML = groups.map((group) => `
+    <section class="notif-group" aria-label="Notificaciones de ${escapeHtml(group.label)}">
+      <div class="notif-group-header">
+        <span class="inline-flex items-center gap-1.5">${icon('calendar', 'h-3.5 w-3.5')} ${escapeHtml(group.label)}</span>
+        <span>${group.items.length} ${group.items.length === 1 ? 'notificación' : 'notificaciones'}</span>
+      </div>
+      ${group.items.map((notif) => buildNotificationCard(notif)).join('')}
+    </section>
+  `).join('');
+
+  bindNotificationListActions(list);
+}
+
+function markVisibleNotificationsResolved() {
+  const view = getNotificationsView();
+  const pendingIds = view.filtered.filter((n) => !n._resolved).map((n) => n._id);
+  if (pendingIds.length === 0) {
+    showToast('No hay notificaciones pendientes entre las visibles.', 'info');
+    return;
+  }
+  pendingIds.forEach((id) => state.resolvedNotifications.add(id));
+  persistResults();
+  refreshAfterDataChange();
+  showToast(`${pendingIds.length} notificación(es) marcada(s) como resuelta(s)`, 'success', {
+    actionLabel: 'Deshacer',
+    onAction: () => {
+      pendingIds.forEach((id) => state.resolvedNotifications.delete(id));
+      persistResults();
+      refreshAfterDataChange();
     }
-    
-    if (result.error) {
-      content += `
-        <div class="modal-section">
-          <h4>Error</h4>
-          <p style="color:var(--accent-red)">${result.error}</p>
+  });
+}
+
+function clearNotificationFilters() {
+  state.notifSearch = '';
+  state.notifQuickFilter = 'all';
+  state.notifYearFilter = '';
+  state.notifMonthFilter = '';
+  syncYearFilterUi();
+  const input = document.getElementById('notif-search-input');
+  if (input) input.value = '';
+  refreshDashboard({ notifications: true });
+  renderNotifications();
+}
+
+// ── Exportaciones ──
+
+function downloadTextFile(filename, content, mime = 'text/plain;charset=utf-8') {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function csvCell(value) {
+  return `"${String(value ?? '').replace(/"/g, '""').replace(/\r?\n/g, ' ')}"`;
+}
+
+function stripHtmlTags(html) {
+  return String(html || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function getExportFilename(prefix, ext) {
+  const monthTag = state.notifMonthFilter ? `_${new Date(2026, Number(state.notifMonthFilter) - 1, 1).toLocaleDateString('es-CO', { month: 'long' })}` : '';
+  const tag = `${state.notifYearFilter ? `_${state.notifYearFilter}` : ''}${monthTag}`;
+  const date = new Date().toISOString().slice(0, 10);
+  return `${prefix}${tag}_${date}.${ext}`;
+}
+
+function exportNotificationsCSV() {
+  const view = getNotificationsView();
+  if (view.filtered.length === 0) {
+    showToast('No hay notificaciones visibles para exportar.', 'info');
+    return;
+  }
+  const rows = [[
+    'Placa', 'Fecha de publicación', 'Año', 'Tipo', 'Número', 'Regional', 'Estado',
+    'Auto masivo', 'Análisis / acción', 'Plazo', 'Resumen del documento',
+    'Documento URL', 'Auto masivo URL', 'Enlace ANM'
+  ]];
+
+  view.filtered.forEach((n) => {
+    const summary = generateSummary(n);
+    const links = extractNotificationLinks(n);
+    const massUrl = n['Auto Masivo_url'] || n['Auto_Masivo_url'] || '';
+    rows.push([
+      n.placa,
+      n['Fecha de publicación'] || n['Fecha'] || '',
+      getNotificationYear(n, n._scrapedAt),
+      n['Tipo notificación'] || n['Tipo notificacion'] || '',
+      n['Número'] || n['Numero'] || '',
+      n['Punto atención regional'] || '',
+      n._resolved ? 'Resuelta' : 'Pendiente',
+      n._mass ? 'Sí' : 'No',
+      `${summary.label}: ${stripHtmlTags(summary.headline)}`,
+      summary.deadlinePlain || '',
+      n['Resumen (Resuelve)'] || '',
+      n['Documento_url'] || '',
+      massUrl,
+      `${ANM_NOTIFICATIONS_URL}?field_pla_tit_min_value=${encodeURIComponent(n.placa)}`
+    ]);
+  });
+
+  const csv = '\uFEFF' + rows.map((row) => row.map(csvCell).join(',')).join('\r\n');
+  downloadTextFile(getExportFilename('anna_notificaciones', 'csv'), csv, 'text/csv;charset=utf-8');
+  showToast(`CSV exportado con ${view.filtered.length} notificación(es)`, 'success');
+}
+
+function buildReportHtml(notifications, { totalInYear, filtersLabel }) {
+  const generated = new Date().toLocaleString('es-CO', {
+    day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit'
+  });
+  const pending = notifications.filter((n) => !n._resolved);
+  const massItems = notifications.filter((n) => n._mass);
+  const rows = notifications.map((n) => {
+    const summary = generateSummary(n);
+    const links = extractNotificationLinks(n);
+    const dateLabel = formatShortDate(n['Fecha de publicación'] || n['Fecha'] || n._scrapedAt);
+    const tags = [
+      n._mass ? 'Auto masivo' : '',
+      n._resolved ? 'Resuelta' : 'Pendiente',
+      n._mass && summary.deadlinePlain ? summary.deadlinePlain : ''
+    ].filter(Boolean).join(' · ');
+    const linkItems = links.all.map((l) => `<a href="${escapeHtml(l.url)}">${escapeHtml(l.label)}</a>`).join(' · ');
+    const statusColor = n._resolved ? '#15803d' : (summary.type === 'urgent' ? '#b91c1c' : summary.type === 'info' ? '#1d4ed8' : '#b45309');
+    return `
+      <article class="item ${n._resolved ? 'resolved' : ''}">
+        <div class="item-head">
+          <div>
+            <strong class="placa">${escapeHtml(n.placa)}</strong>
+            <span class="tag" style="color:${statusColor};border-color:${statusColor}">${escapeHtml(tags || (n._resolved ? 'Resuelta' : 'Pendiente'))}</span>
+          </div>
+          <span class="date">${escapeHtml(dateLabel)}</span>
         </div>
-      `;
+        <p class="meta">${escapeHtml(n['Tipo notificación'] || n['Tipo notificacion'] || 'Notificación')}${n['Número'] ? ` · ${escapeHtml(n['Número'])}` : ''}${n['Punto atención regional'] ? ` · ${escapeHtml(n['Punto atención regional'])}` : ''}</p>
+        <p class="action"><strong>${escapeHtml(summary.label)}:</strong> ${summary.headline}${summary.deadlineHtml ? `<br><span class="deadline">${summary.deadlineHtml}</span>` : ''}</p>
+        ${linkItems ? `<p class="links"><strong>Enlaces:</strong> ${linkItems}</p>` : ''}
+      </article>
+    `;
+  }).join('');
+
+  return `<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>ANNA — Reporte de notificaciones</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; color: #111827; margin: 0; padding: 28px; font-size: 12px; line-height: 1.45; }
+    h1 { margin: 0 0 4px; font-size: 20px; letter-spacing: .08em; }
+    .sub { color: #4b5563; margin: 0 0 14px; }
+    .summary { display: flex; gap: 12px; flex-wrap: wrap; margin: 12px 0 18px; }
+    .summary div { border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px 12px; min-width: 110px; }
+    .summary strong { display: block; font-size: 16px; }
+    .summary span { color: #6b7280; font-size: 10px; text-transform: uppercase; letter-spacing: .05em; }
+    .item { border: 1px solid #e5e7eb; border-left: 4px solid #d97706; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; page-break-inside: avoid; }
+    .item.resolved { border-left-color: #16a34a; opacity: .86; }
+    .item-head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+    .placa { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 14px; margin-right: 8px; }
+    .tag { border: 1px solid; border-radius: 999px; padding: 1px 7px; font-size: 10px; font-weight: 700; }
+    .date { color: #6b7280; font-size: 11px; white-space: nowrap; }
+    .meta { color: #4b5563; margin: 4px 0 6px; font-size: 11px; }
+    .action { margin: 0 0 4px; }
+    .deadline ul { margin: 4px 0 0; padding-left: 18px; }
+    .deadline .overdue { color: #b91c1c; font-weight: 700; }
+    .links { margin: 4px 0 0; font-size: 11px; word-break: break-word; }
+    .links a { color: #1d4ed8; }
+    .foot { margin-top: 18px; padding-top: 10px; border-top: 1px solid #e5e7eb; color: #6b7280; font-size: 10px; }
+    @media print { body { padding: 12mm; } a { color: #1d4ed8; text-decoration: none; } }
+  </style>
+</head>
+<body>
+  <h1>ANNA — Reporte de notificaciones</h1>
+  <p class="sub">Generado el ${escapeHtml(generated)} · ${escapeHtml(filtersLabel || 'Sin filtros adicionales')}</p>
+  <div class="summary">
+    <div><strong>${notifications.length}</strong><span>En reporte</span></div>
+    <div><strong>${totalInYear}</strong><span>En el año/contexto</span></div>
+    <div><strong>${pending.length}</strong><span>Pendientes</span></div>
+    <div><strong>${massItems.length}</strong><span>Autos masivos</span></div>
+  </div>
+  ${rows}
+  <p class="foot">ANNA — Monitor de Títulos Mineros ANM. Este reporte es una ayuda de lectura y no reemplaza la consulta oficial en la Agencia Nacional de Minería ni la asesoría jurídica.</p>
+</body>
+</html>`;
+}
+
+function exportNotificationsPDF() {
+  const view = getNotificationsView();
+  if (view.filtered.length === 0) {
+    showToast('No hay notificaciones visibles para exportar.', 'info');
+    return;
+  }
+  const win = window.open('', '_blank');
+  if (!win) {
+    showToast('Permite ventanas emergentes para generar el reporte PDF.', 'error');
+    return;
+  }
+  const sorted = [...view.filtered].sort((a, b) => {
+    const resA = a._resolved ? 1 : 0;
+    const resB = b._resolved ? 1 : 0;
+    if (resA !== resB) return resA - resB;
+    return b._dateMs - a._dateMs;
+  });
+  const parts = [];
+  if (state.notifYearFilter) parts.push(`Año ${state.notifYearFilter}`);
+  if (state.notifMonthFilter) parts.push(new Date(2026, Number(state.notifMonthFilter) - 1, 1).toLocaleDateString('es-CO', { month: 'long' }));
+  if (state.notifSearch.trim()) parts.push(`Búsqueda: "${state.notifSearch.trim()}"`);
+  if (state.notifQuickFilter !== 'all') parts.push(`Filtro: ${state.notifQuickFilter}`);
+  const html = buildReportHtml(sorted, {
+    totalInYear: view.all.length,
+    filtersLabel: parts.length ? `Filtros: ${parts.join(' · ')}` : 'Todas las notificaciones visibles'
+  });
+  win.document.open();
+  win.document.write(html);
+  win.document.close();
+  win.focus();
+  setTimeout(() => {
+    try {
+      win.print();
+    } catch {
+      // El usuario puede imprimir manualmente desde la ventana abierta
     }
-  } else {
-    content += `
+  }, 400);
+  showToast('Reporte PDF abierto: usa Imprimir / Guardar como PDF', 'info');
+}
+
+// ═══════════════════════════════════════
+// Modal de detalle con pestañas
+// ═══════════════════════════════════════
+
+const MODAL_TABS = ['summary', 'notifications', 'documents'];
+
+function syncModalTabs(visibleCount) {
+  document.querySelectorAll('.modal-tab').forEach((btn) => {
+    const active = btn.dataset.modalTab === state.modalTab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+    btn.setAttribute('tabindex', active ? '0' : '-1');
+  });
+  const countEl = document.getElementById('modal-tab-count');
+  if (countEl) countEl.textContent = visibleCount;
+}
+
+function getVisibleModalNotifications(placa, result) {
+  if (!result) return [];
+  return getFilteredNotifications(result, placa).map((n) => enrichNotification(n, placa, result));
+}
+
+function getVisibleStats(visible) {
+  return {
+    total: visible.length,
+    pending: visible.filter((n) => !n._resolved).length,
+    resolved: visible.filter((n) => n._resolved).length,
+    nuevos: visible.filter((n) => n.isNew && !n._resolved).length
+  };
+}
+
+function renderDetailStatsGrid(stats) {
+  return `
+    <div class="modal-stat-grid">
+      <div class="modal-stat"><strong class="text-red-400">${stats.pending}</strong><span>Pendientes</span></div>
+      <div class="modal-stat"><strong class="text-amber-400">${stats.nuevos}</strong><span>Nuevos</span></div>
+      <div class="modal-stat"><strong class="text-green-400">${stats.resolved}</strong><span>Resueltos</span></div>
+    </div>
+  `;
+}
+
+function renderYearContextLine(visibleCount, allCount) {
+  const contextParts = [];
+  if (state.notifYearFilter) contextParts.push(`Año ${escapeHtml(state.notifYearFilter)}`);
+  if (state.notifMonthFilter) contextParts.push(new Date(2026, Number(state.notifMonthFilter) - 1, 1).toLocaleDateString('es-CO', { month: 'long' }));
+  const yearBadge = contextParts.length
+    ? `<span class="badge badge-brand">${icon('calendar', 'h-3 w-3')} ${contextParts.join(' · ')}</span>`
+    : `<span class="badge badge-neutral">${icon('calendar', 'h-3 w-3')} Todos los años</span>`;
+  const totalHint = allCount > visibleCount ? ` <span class="text-slate-500">· ${allCount} en total</span>` : '';
+  return `
+    <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+      <span>Mostrando <strong class="text-slate-200">${visibleCount}</strong> notificación(es)${totalHint}</span>
+      ${yearBadge}
+    </div>
+  `;
+}
+
+function renderYearEmptyNotice(allCount) {
+  return `
+    <div class="rounded-xl border border-dashed border-line px-4 py-5 text-center text-xs text-slate-500">
+      No hay notificaciones en ${state.notifMonthFilter ? `${new Date(2026, Number(state.notifMonthFilter) - 1, 1).toLocaleDateString('es-CO', { month: 'long' })} ` : ''}${state.notifYearFilter ? escapeHtml(state.notifYearFilter) : 'el filtro actual'}${allCount ? `. Hay ${allCount} notificación(es) con otros filtros.` : '.'}
+      ${allCount ? `
+        <div class="mt-3">
+          <button class="btn-secondary min-h-10 py-2 text-xs" data-modal-action="clear-year" type="button">
+            ${icon('calendar', 'h-4 w-4')} Ver todos los años
+          </button>
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
+function renderDetailSummaryTab(placa, result, visible, allCount) {
+  const tipo = result?.tipo || 'Título';
+  const titular = result?.titular || '';
+  const etapa = result?.etapa || '';
+  const municipio = result?.municipio || '';
+  const regional = visible.map((n) => n['Punto atención regional']).find(Boolean) || '';
+  const massCount = visible.filter((n) => n._mass).length;
+  const stats = getVisibleStats(visible);
+  const placaSafe = escapeHtml(placa);
+
+  let html = `
+    <div class="modal-hero">
+      <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="badge badge-neutral">${escapeHtml(tipo)}</span>
+          ${state.notifYearFilter ? `<span class="badge badge-brand">${escapeHtml(state.notifYearFilter)}</span>` : ''}
+          ${massCount > 0 ? `<span class="badge badge-mass">${icon('layers', 'h-3 w-3')} Auto masivo${massCount > 1 ? ` ×${massCount}` : ''}</span>` : ''}
+          ${result?.error ? `<span class="badge badge-danger">${icon('alert-triangle', 'h-3 w-3')} Error de escaneo</span>` : ''}
+        </div>
+        <p class="mt-2 break-all font-mono text-2xl font-bold text-amber-400">${placaSafe}</p>
+        ${titular ? `<p class="mt-1 text-xs text-slate-400">${escapeHtml(titular)}</p>` : ''}
+        ${(etapa || municipio || regional) ? `
+          <div class="notif-meta">
+            ${etapa ? `<span>${icon('layers', 'h-3 w-3')} ${escapeHtml(etapa)}</span>` : ''}
+            ${municipio ? `<span>${icon('map-pin', 'h-3 w-3')} ${escapeHtml(municipio)}</span>` : ''}
+            ${regional ? `<span>${icon('pin', 'h-3 w-3')} ${escapeHtml(regional)}</span>` : ''}
+          </div>
+        ` : ''}
+      </div>
+      <div class="flex shrink-0 flex-col items-end gap-2">
+        <span class="text-right text-[11px] text-slate-500">
+          ${result?.scrapedAt ? `Escaneado ${timeAgo(result.scrapedAt)}<br>${formatDate(result.scrapedAt)}` : 'Aún sin escanear'}
+        </span>
+        <button class="btn-primary min-h-10 py-2 text-xs" data-modal-action="scan" type="button">
+          ${icon('refresh-cw', 'h-4 w-4')} Escanear título
+        </button>
+      </div>
+    </div>
+  `;
+
+  if (!result || !isScannedResult(result)) {
+    html += `
       <div class="modal-section">
         <h4>Estado</h4>
-        <p>Este título aún no ha sido escaneado.</p>
+        <p>Este título aún no ha sido escaneado. Usa “Escanear título” para consultar sus notificaciones y autos masivos en la ANM.</p>
+      </div>
+      <div class="modal-actions">
+        <a href="${ANM_NOTIFICATIONS_URL}?field_placa_value=${encodeURIComponent(placa)}" target="_blank" rel="noopener noreferrer" class="anm-link-btn">
+          ${icon('external-link', 'h-3.5 w-3.5')} Notificaciones ANM
+        </a>
+        <a href="${ANM_SIGM_URL}" target="_blank" rel="noopener noreferrer" class="anm-link-btn">
+          ${icon('external-link', 'h-3.5 w-3.5')} AnnA Minería
+        </a>
+      </div>
+    `;
+    return html;
+  }
+
+  html += renderDetailStatsGrid(stats);
+
+  if (result.error) {
+    html += `
+      <div class="notification-item-block" style="border-left-color: var(--color-danger);">
+        <p class="text-xs font-semibold text-red-300">${icon('alert-triangle', 'mr-1 inline h-4 w-4 align-[-3px]')} Error en el último escaneo</p>
+        <p class="mt-1 break-words text-xs text-slate-400">${escapeHtml(result.error)}</p>
       </div>
     `;
   }
-  
-  content += `
-    <div class="modal-section">
-      <h4>Enlaces Directos</h4>
-      <div style="display:flex; flex-wrap:wrap; gap:0.5rem">
-        <a href="${ANM_NOTIFICATIONS_URL}?field_placa_value=${encodeURIComponent(placa)}" target="_blank" class="anm-link-btn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-          Notificaciones ANM
-        </a>
-        <a href="https://annamineria.anm.gov.co/sigm/" target="_blank" class="anm-link-btn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-          AnnA Minería
-        </a>
+
+  if (visible.length === 0 && allCount > 0) {
+    html += renderYearEmptyNotice(allCount);
+  } else if (visible.length === 0) {
+    html += `
+      <div class="modal-section">
+        <h4>Notificaciones</h4>
+        <p>Sin notificaciones detectadas para este título.</p>
       </div>
+    `;
+  } else {
+    const sorted = [...visible].sort((a, b) => {
+      const resA = a._resolved ? 1 : 0;
+      const resB = b._resolved ? 1 : 0;
+      if (resA !== resB) return resA - resB;
+      return b._dateMs - a._dateMs;
+    });
+    const top = sorted[0];
+    const summary = generateSummary(top);
+    const topTipo = top['Tipo notificación'] || top['Tipo notificacion'] || (top._mass ? 'Auto masivo' : 'Notificación');
+    const topYear = getNotificationYear(top, top._scrapedAt);
+    const linksHtml = renderNotificationLinksHtml(top, { compact: true });
+    html += `
+      <div class="mb-3 flex items-center justify-between gap-2">
+        <h4 class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">${top._resolved ? 'Última notificación' : 'Prioridad actual'}</h4>
+        <button class="text-link-btn" data-modal-goto="notifications" type="button">
+          Ver todas (${visible.length})
+          ${icon('chevron-right', 'h-3.5 w-3.5')}
+        </button>
+      </div>
+      <div class="notification-item-block ${top._resolved ? 'resolved' : ''}">
+        <div class="notif-title-row">
+          ${topYear ? `<span class="badge badge-brand">${escapeHtml(topYear)}</span>` : ''}
+          <span class="badge ${top._mass ? 'badge-mass' : 'badge-info'}">${escapeHtml(topTipo)}</span>
+          ${top._resolved ? `<span class="badge badge-success">${icon('circle-check', 'h-3 w-3')} Resuelta</span>` : ''}
+          ${(top.isNew && !top._resolved) ? `<span class="badge badge-new">NUEVA</span>` : ''}
+          <span class="ml-auto text-[11px] text-slate-500">${escapeHtml(formatShortDate(top['Fecha de publicación'] || top['Fecha'] || top._scrapedAt))}</span>
+        </div>
+        ${top['Número'] ? `<p class="mt-1.5 break-words text-[11px] text-slate-400">${icon('file-text', 'mr-1 inline h-3 w-3 align-[-2px]')}${escapeHtml(top['Número'])}</p>` : ''}
+        ${renderActionBox(top, summary, top._resolved)}
+        ${linksHtml ? `<div class="notif-links">${linksHtml}</div>` : ''}
+      </div>
+    `;
+  }
+
+  html += `
+    <div class="modal-actions">
+      ${stats.pending > 0 ? `
+        <button class="btn-secondary min-h-10 py-2 text-xs" data-modal-action="resolve-all" type="button">
+          ${icon('check-check', 'h-4 w-4')} Marcar pendientes como resueltas
+        </button>
+      ` : ''}
+      <a href="${ANM_NOTIFICATIONS_URL}?field_placa_value=${encodeURIComponent(placa)}" target="_blank" rel="noopener noreferrer" class="anm-link-btn">
+        ${icon('external-link', 'h-3.5 w-3.5')} Notificaciones ANM
+      </a>
+      <a href="${ANM_SIGM_URL}" target="_blank" rel="noopener noreferrer" class="anm-link-btn">
+        ${icon('external-link', 'h-3.5 w-3.5')} AnnA Minería
+      </a>
     </div>
   `;
-  
-  body.innerHTML = content;
-  
-  body.querySelectorAll('.resolve-btn-modal').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      const id = e.currentTarget.dataset.id;
-      const notifItem = e.currentTarget.closest('.notification-item-block'); // We need to add this class
-      
-      if (notifItem) {
-        notifItem.style.opacity = '0';
-        notifItem.style.transform = 'scale(0.95)';
-        setTimeout(() => {
-          toggleResolveNotification(id);
-          showTitleDetail(placa); // Refresh modal
-        }, 300);
-      } else {
-        toggleResolveNotification(id);
-        showTitleDetail(placa); // Refresh modal
+
+  return html;
+}
+
+function renderDetailNotificationsTab(placa, result, visible, allCount) {
+  const stats = getVisibleStats(visible);
+  let html = renderYearContextLine(visible.length, allCount);
+  html += renderDetailStatsGrid(stats);
+
+  if (!result || !isScannedResult(result)) {
+    html += `
+      <div class="rounded-xl border border-dashed border-line px-4 py-8 text-center text-xs text-slate-500">
+        Este título aún no ha sido escaneado.
+      </div>
+    `;
+    return html;
+  }
+  if (visible.length === 0) {
+    html += renderYearEmptyNotice(allCount);
+    return html;
+  }
+
+  const sorted = [...visible].sort((a, b) => {
+    const resA = a._resolved ? 1 : 0;
+    const resB = b._resolved ? 1 : 0;
+    if (resA !== resB) return resA - resB;
+    return b._dateMs - a._dateMs;
+  });
+
+  html += `<div class="flex flex-col gap-3">${sorted.map((n) => buildNotificationCard(n, { modal: true, hidePlaca: true })).join('')}</div>`;
+  return html;
+}
+
+function renderDetailDocumentsTab(placa, result, visible, allCount) {
+  let html = renderYearContextLine(visible.length, allCount);
+  if (!result || !isScannedResult(result)) {
+    html += `
+      <div class="rounded-xl border border-dashed border-line px-4 py-8 text-center text-xs text-slate-500">
+        Este título aún no ha sido escaneado.
+      </div>
+    `;
+    return html;
+  }
+  if (visible.length === 0 && allCount > 0) {
+    html += renderYearEmptyNotice(allCount);
+  }
+
+  const docMap = new Map();
+  visible.forEach((n) => {
+    const { all } = extractNotificationLinks(n);
+    const fecha = formatShortDate(n['Fecha de publicación'] || n['Fecha'] || n._scrapedAt);
+    const tipo = n['Tipo notificación'] || n['Tipo notificacion'] || '';
+    all.forEach((l) => {
+      if (!docMap.has(l.url)) {
+        docMap.set(l.url, { ...l, placa: n.placa, fecha, tipo });
       }
     });
   });
-  
-  modal.style.display = 'flex';
-  syncBodyScrollLock();
+  const docs = [...docMap.values()];
+
+  if (docs.length > 0) {
+    html += `
+      <div class="modal-section">
+        <h4>Documentos PDF (${docs.length})</h4>
+        ${docs.map((d) => `
+          <div class="modal-doc-row">
+            <div class="min-w-0 flex-1">
+              <p class="text-xs font-semibold text-slate-200">${escapeHtml(d.shortLabel || d.label || 'Documento (PDF)')}</p>
+              <p class="mt-0.5 text-[11px] text-slate-500">${escapeHtml(d.placa)} · ${escapeHtml(d.fecha)}${d.tipo ? ` · ${escapeHtml(d.tipo)}` : ''}</p>
+            </div>
+            <a href="${escapeHtml(d.url)}" target="_blank" rel="noopener noreferrer" class="notification-link primary">
+              ${icon('download', 'h-3.5 w-3.5')} Abrir PDF
+            </a>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  } else if (visible.length > 0) {
+    html += `
+      <div class="rounded-xl border border-dashed border-line px-4 py-8 text-center text-xs text-slate-500">
+        No hay documentos PDF asociados a las notificaciones visibles.
+      </div>
+    `;
+  }
+
+  html += `
+    <div class="modal-section">
+      <h4>Consulta oficial</h4>
+      <p class="mb-3">Verifica siempre la información y los documentos directamente en los portales de la ANM.</p>
+      <div class="flex flex-wrap gap-2">
+        <a href="${ANM_NOTIFICATIONS_URL}?field_placa_value=${encodeURIComponent(placa)}" target="_blank" rel="noopener noreferrer" class="anm-link-btn">
+          ${icon('external-link', 'h-3.5 w-3.5')} Notificaciones ANM
+        </a>
+        <a href="${ANM_SIGM_URL}" target="_blank" rel="noopener noreferrer" class="anm-link-btn">
+          ${icon('external-link', 'h-3.5 w-3.5')} AnnA Minería
+        </a>
+      </div>
+    </div>
+  `;
+  return html;
+}
+
+function bindModalBodyEvents(body, placa) {
+  body.querySelectorAll('.resolve-btn-modal').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleResolveNotification(btn.dataset.id);
+    });
+  });
+
+  body.querySelectorAll('[data-modal-action="scan"]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (state.scanningTitles.has(placa)) return;
+      btn.disabled = true;
+      state.scanningTitles.add(placa);
+      showToast(`Escaneando ${placa}...`, 'info');
+      const data = await scrapeTitle(placa);
+      state.scanningTitles.delete(placa);
+      refreshAfterDataChange({ modal: false });
+      renderTitleDetail(placa, { preserveScroll: true });
+      if (data?.error) showToast(`No se pudo escanear ${placa}: ${data.error}`, 'error');
+      else showToast(`${placa} escaneado`, 'success');
+    });
+  });
+
+  body.querySelectorAll('[data-modal-action="resolve-all"]').forEach((btn) => {
+    btn.addEventListener('click', () => resolvePendingForTitle(placa));
+  });
+
+  body.querySelectorAll('[data-modal-action="clear-year"]').forEach((btn) => {
+    btn.addEventListener('click', () => setYearFilter(''));
+  });
+
+  body.querySelectorAll('[data-modal-goto]').forEach((btn) => {
+    btn.addEventListener('click', () => setModalTab(btn.dataset.modalGoto));
+  });
+}
+
+function resolvePendingForTitle(placa) {
+  const result = state.results.get(placa);
+  if (!result) return;
+  const pendingIds = getVisibleModalNotifications(placa, result)
+    .filter((n) => !n._resolved)
+    .map((n) => n._id);
+  if (pendingIds.length === 0) {
+    showToast('No hay notificaciones pendientes para este título.', 'info');
+    return;
+  }
+  pendingIds.forEach((id) => state.resolvedNotifications.add(id));
+  persistResults();
+  refreshAfterDataChange();
+  showToast(`${pendingIds.length} notificación(es) marcada(s) como resuelta(s)`, 'success', {
+    actionLabel: 'Deshacer',
+    onAction: () => {
+      pendingIds.forEach((id) => state.resolvedNotifications.delete(id));
+      persistResults();
+      refreshAfterDataChange();
+    }
+  });
+}
+
+function renderTitleDetail(placa, { preserveScroll = false } = {}) {
+  const body = document.getElementById('modal-body');
+  const title = document.getElementById('modal-title');
+  if (!body) return;
+
+  const result = state.results.get(placa);
+  const visible = getVisibleModalNotifications(placa, result);
+  const allCount = Array.isArray(result?.notifications) ? result.notifications.length : 0;
+
+  if (title) title.textContent = `Título: ${placa}`;
+  syncModalTabs(visible.length);
+
+  if (!MODAL_TABS.includes(state.modalTab)) state.modalTab = 'summary';
+
+  let html = '';
+  if (state.modalTab === 'notifications') {
+    html = renderDetailNotificationsTab(placa, result, visible, allCount);
+  } else if (state.modalTab === 'documents') {
+    html = renderDetailDocumentsTab(placa, result, visible, allCount);
+  } else {
+    html = renderDetailSummaryTab(placa, result, visible, allCount);
+  }
+
+  const prevScroll = body.scrollTop;
+  body.innerHTML = html;
+  body.scrollTop = preserveScroll ? prevScroll : 0;
+  bindModalBodyEvents(body, placa);
+}
+
+function showTitleDetail(placa) {
+  const modal = document.getElementById('detail-modal');
+  if (!modal) return;
+  const alreadyOpen = isOverlayVisible(modal);
+  state.modalPlaca = placa;
+  if (!alreadyOpen) state.modalTab = 'summary';
+  renderTitleDetail(placa);
+  openOverlay(modal, { focusSelector: '#modal-close' });
 }
 
 function closeTitleDetail() {
-  document.getElementById('detail-modal').style.display = 'none';
-  syncBodyScrollLock();
+  const modal = document.getElementById('detail-modal');
+  if (!modal) return;
+  closeOverlay(modal);
+  state.modalPlaca = null;
+}
+
+function setModalTab(tab) {
+  if (!MODAL_TABS.includes(tab)) return;
+  state.modalTab = tab;
+  if (state.modalPlaca) renderTitleDetail(state.modalPlaca);
 }
 
 // ═══════════════════════════════════════
-// Title Management
-// ═══════════════════════════════════════
-
-async function addTitle(placa) {
-  const cleaned = placa.toUpperCase().trim();
-  if (!cleaned) return;
-  if (state.titles.includes(cleaned)) {
-    showToast(`${cleaned} ya está en la lista`, 'info');
-    return;
-  }
-  state.titles.push(cleaned);
-  
-  const tipo = state.currentTitlesTab === 'aplicaciones' ? 'Aplicación' : 'Título';
-  const existing = state.results.get(cleaned) || { hasNotifications: false, notifications: [] };
-  existing.tipo = tipo;
-  existing.userDefinedTipo = tipo;
-  state.results.set(cleaned, existing);
-  
-  // Render immediately
-  renderTitlesList();
-  renderTitlesGrid();
-  updateStats();
-  showToast(`${cleaned} agregado`, 'success');
-  
-  // Save in background
-  await saveTitles(state.titles);
-}
-
-async function removeTitle(placa) {
-  state.titles = state.titles.filter(t => t !== placa);
-  state.results.delete(placa);
-  
-  // Render immediately
-  renderTitlesList();
-  renderTitlesGrid();
-  updateStats();
-  showToast(`${placa} eliminado`, 'info');
-  
-  // Save in background
-  await saveTitles(state.titles);
-  persistResults();
-}
-
-// ═══════════════════════════════════════
-// Progress & Scan
+// Progreso de escaneo e indicadores
 // ═══════════════════════════════════════
 
 function showProgress() {
-  document.getElementById('progress-overlay').style.display = 'flex';
-  syncBodyScrollLock();
+  const status = document.getElementById('scan-status');
+  status?.classList.remove('hidden');
+  const total = state.scanProgress.total;
+  const titleEl = document.getElementById('progress-title');
+  const detailEl = document.getElementById('progress-detail');
+  const bar = document.getElementById('progress-bar');
+  if (titleEl) titleEl.textContent = 'Escaneando títulos...';
+  if (detailEl) detailEl.textContent = `Escaneando 0 de ${total}`;
+  if (bar) bar.style.width = '0%';
 }
 
 function hideProgress() {
-  document.getElementById('progress-overlay').style.display = 'none';
-  syncBodyScrollLock();
+  document.getElementById('scan-status')?.classList.add('hidden');
+  const bar = document.getElementById('progress-bar');
+  if (bar) bar.style.width = '0%';
 }
 
 function updateProgressUI(currentTitle) {
-  document.getElementById('progress-title').textContent = `Escaneando: ${currentTitle}`;
-  document.getElementById('progress-detail').textContent = 
-    `Procesando ${state.scanProgress.current} de ${state.scanProgress.total}`;
-  const pct = (state.scanProgress.current / state.scanProgress.total) * 100;
-  document.getElementById('progress-bar').style.width = `${pct}%`;
+  const { current, total } = state.scanProgress;
+  const titleEl = document.getElementById('progress-title');
+  const detailEl = document.getElementById('progress-detail');
+  const bar = document.getElementById('progress-bar');
+  if (titleEl) titleEl.textContent = `Escaneando ${currentTitle}`;
+  if (detailEl) detailEl.textContent = `Escaneando ${current} de ${total}`;
+  if (bar) bar.style.width = `${total > 0 ? (current / total) * 100 : 0}%`;
+  const top = document.getElementById('topbar-last-scan');
+  if (top) {
+    top.innerHTML = `${icon('refresh-cw', 'mr-1 inline h-3 w-3 align-[-2px]')} <span>Escaneando ${current} de ${total}</span>`;
+  }
 }
 
 function updateScanButton(scanning) {
-  const btn = document.getElementById('scan-all-btn');
-  if (scanning) {
-    btn.classList.add('scanning');
-    btn.querySelector('span').textContent = 'Escaneando...';
+  const scanAllBtn = document.getElementById('scan-all-btn');
+  if (scanAllBtn) {
+    scanAllBtn.classList.toggle('scanning', scanning);
+    scanAllBtn.disabled = scanning;
+    const label = scanAllBtn.querySelector('span:not([data-icon])');
+    if (label) label.textContent = scanning ? 'Escaneando...' : 'Escanear Todo';
+    scanAllBtn.setAttribute('aria-busy', String(scanning));
+  }
+  const refresh = document.getElementById('refresh-btn');
+  if (refresh) {
+    refresh.classList.toggle('scanning', scanning);
+    refresh.disabled = scanning;
+    refresh.setAttribute('aria-busy', String(scanning));
+  }
+  const bottom = document.getElementById('bottom-scan-btn');
+  if (bottom) {
+    bottom.classList.toggle('scanning', scanning);
+    bottom.disabled = scanning;
+    bottom.setAttribute('aria-busy', String(scanning));
+  }
+}
+
+function updateScanStatusIndicators() {
+  const el = document.getElementById('last-scan');
+  const top = document.getElementById('topbar-last-scan');
+  if (state.lastScanAt) {
+    const rel = timeAgo(state.lastScanAt);
+    const exact = formatDate(state.lastScanAt);
+    if (el) {
+      el.innerHTML = `<span>Último escaneo: ${escapeHtml(rel)}</span>`;
+      el.title = exact;
+    }
+    if (top) {
+      top.innerHTML = `${icon('clock', 'mr-1 inline h-3 w-3 align-[-2px]')} <span>Último escaneo ${escapeHtml(rel.toLowerCase())}</span>`;
+      top.title = exact;
+    }
   } else {
-    btn.classList.remove('scanning');
-    btn.querySelector('span').textContent = 'Escanear Todo';
+    if (el) el.innerHTML = '<span>Último escaneo: —</span>';
+    if (top) top.innerHTML = `${icon('clock', 'mr-1 inline h-3 w-3 align-[-2px]')}<span>Sin escanear</span>`;
   }
 }
 
 function updateLastScan() {
-  const el = document.getElementById('last-scan');
-  const now = new Date().toLocaleString('es-CO', {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit'
-  });
-  el.innerHTML = `<span>Último escaneo: ${now}</span>`;
-  localStorage.setItem('anna_last_scan', now);
+  state.lastScanAt = new Date().toISOString();
+  try {
+    localStorage.setItem('anna_last_scan', state.lastScanAt);
+  } catch {
+    // localStorage no disponible
+  }
+  updateScanStatusIndicators();
 }
 
 // ═══════════════════════════════════════
-// Navigation
+// Historial de escaneos y avisos PWA
+// ═══════════════════════════════════════
+
+function renderScanHistory() {
+  const container = document.getElementById('scan-history-list');
+  if (!container) return;
+  if (!state.scanHistory.length) {
+    container.innerHTML = '<p class="text-xs text-slate-500">Aún no hay escaneos registrados.</p>';
+    return;
+  }
+  container.innerHTML = state.scanHistory.map((entry) => {
+    const changes = Array.isArray(entry.changes) ? entry.changes : [];
+    const changesHtml = changes.length
+      ? `<div class="history-badges">
+          ${changes.slice(0, 6).map((c) => {
+            const cls = c.type === 'error'
+              ? 'badge-danger'
+              : c.type === 'mass'
+                ? 'badge-mass'
+                : c.type === 'new'
+                  ? 'badge-info'
+                  : c.type === 'removed'
+                    ? 'badge-warning'
+                    : 'badge-neutral';
+            return `<span class="badge ${cls}">${escapeHtml(c.placa)}: ${escapeHtml(c.text)}</span>`;
+          }).join('')}
+          ${changes.length > 6 ? `<span class="badge badge-neutral">+${changes.length - 6} más</span>` : ''}
+        </div>`
+      : '';
+    const duration = entry.durationMs ? `${(entry.durationMs / 1000).toFixed(1)} s` : '';
+    return `
+      <div class="history-item">
+        <div class="flex flex-wrap items-center justify-between gap-1">
+          <strong>${escapeHtml(formatDate(entry.at))}</strong>
+          <span class="text-slate-500">${duration}</span>
+        </div>
+        <div class="mt-0.5">${entry.scanned}/${entry.total} títulos · ${entry.newCount || 0} nueva(s) · ${entry.alerts || 0} con alertas${entry.errors ? ` · ${entry.errors} error(es)` : ''}</div>
+        ${changesHtml}
+      </div>
+    `;
+  }).join('');
+}
+
+function renderNotificationSettings() {
+  const statusEl = document.getElementById('pwa-notify-status');
+  const btn = document.getElementById('pwa-notify-btn');
+  const testBtn = document.getElementById('pwa-notify-test-btn');
+  if (!statusEl || !btn) return;
+
+  const nstate = getNotificationState();
+  testBtn?.classList.add('hidden');
+  btn.disabled = false;
+
+  if (!notificationsSupported() || !nstate.supported) {
+    statusEl.textContent = 'Este navegador no soporta avisos del sistema. Puedes seguir usando ANNA normalmente.';
+    btn.innerHTML = `${icon('bell', 'h-4 w-4')} No disponible`;
+    btn.disabled = true;
+    btn.classList.remove('btn-primary');
+    btn.classList.add('btn-secondary');
+    return;
+  }
+
+  if (nstate.permission === 'denied') {
+    statusEl.textContent = 'Los avisos están bloqueados en este navegador. Habilítalos desde la configuración del sitio (icono de candado en la barra de direcciones) y vuelve a intentar.';
+    btn.innerHTML = `${icon('bell', 'h-4 w-4')} Avisos bloqueados`;
+    btn.disabled = true;
+    btn.classList.remove('btn-primary');
+    btn.classList.add('btn-secondary');
+    return;
+  }
+
+  if (nstate.enabled) {
+    statusEl.textContent = 'Avisos activos: te avisaremos cuando aparezcan notificaciones nuevas o autos masivos al escanear.';
+    btn.innerHTML = `${icon('bell', 'h-4 w-4')} Desactivar avisos`;
+    btn.classList.remove('btn-primary');
+    btn.classList.add('btn-secondary');
+    testBtn?.classList.remove('hidden');
+  } else {
+    statusEl.textContent = nstate.permission === 'granted'
+      ? 'Avisos desactivados. Actívalos para enterarte de notificaciones nuevas y autos masivos.'
+      : 'Activa avisos del sistema para enterarte cuando aparezcan notificaciones nuevas o autos masivos al escanear.';
+    btn.innerHTML = `${icon('bell', 'h-4 w-4')} Activar avisos`;
+    btn.classList.add('btn-primary');
+    btn.classList.remove('btn-secondary');
+  }
+}
+
+async function toggleNotificationPreference() {
+  const nstate = getNotificationState();
+  if (!nstate.supported) return;
+  if (nstate.enabled) {
+    disableNotifications();
+    renderNotificationSettings();
+    showToast('Avisos desactivados', 'info');
+    return;
+  }
+  const result = await requestNotifications();
+  renderNotificationSettings();
+  if (result.enabled) {
+    showToast('Avisos activados en este dispositivo', 'success');
+  } else if (result.permission === 'denied') {
+    showToast('El permiso de avisos fue denegado por el navegador', 'error');
+  } else {
+    showToast('No se activaron los avisos', 'info');
+  }
+}
+
+async function sendTestNotification() {
+  const ok = await showAppNotification('ANNA — Aviso de prueba', {
+    body: 'Así se verán los avisos de nuevas notificaciones y autos masivos.',
+    tag: 'anna-test',
+    url: '/'
+  });
+  showToast(ok ? 'Aviso de prueba enviado' : 'No se pudo mostrar el aviso', ok ? 'success' : 'error');
+}
+
+// ═══════════════════════════════════════
+// Navegación y overlays
 // ═══════════════════════════════════════
 
 const mobileLayoutQuery = window.matchMedia(MOBILE_QUERY);
@@ -1561,27 +3313,455 @@ function toggleSidebar() {
   setSidebarCollapsed(!sidebar?.classList.contains('collapsed'));
 }
 
-function syncYearFilterUi() {
-  document.querySelectorAll('.dash-btn[data-filter-type="year"]').forEach((btn) => {
-    btn.classList.toggle('active', (btn.dataset.value || '') === state.notifYearFilter);
+function switchView(viewName) {
+  const validViews = ['dashboard', 'titles', 'notifications', 'settings'];
+  const view = validViews.includes(viewName) ? viewName : 'dashboard';
+  state.currentView = view;
+
+  document.querySelectorAll('.nav-btn, .bottom-nav-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.view === view);
   });
-  const select = document.getElementById('filter-notif-year');
-  if (select) select.value = state.notifYearFilter;
+
+  document.querySelectorAll('.view').forEach((section) => {
+    section.classList.toggle('active', section.id === `view-${view}`);
+  });
+
+  const titles = {
+    dashboard: 'Dashboard',
+    titles: 'Mis Títulos',
+    notifications: 'Notificaciones',
+    settings: 'Configuración'
+  };
+  const pageTitle = document.getElementById('page-title');
+  if (pageTitle) pageTitle.textContent = titles[view] || view;
+
+  if (view === 'titles') renderTitlesList();
+  if (view === 'notifications') renderNotifications();
+  if (view === 'settings') {
+    renderScanHistory();
+    renderNotificationSettings();
+  }
+  if (view === 'dashboard') {
+    renderAttentionPanel();
+    renderActiveFilterChips();
+  }
+
+  setSidebarOpen(false);
+  window.scrollTo(0, 0);
+
+  try {
+    const url = new URL(window.location.href);
+    if (view === 'dashboard') url.searchParams.delete('view');
+    else url.searchParams.set('view', view);
+    window.history.replaceState(null, '', url);
+  } catch {
+    // history API no disponible
+  }
 }
 
-function setYearFilter(year) {
-  const value = String(year || '');
-  state.notifYearFilter = value;
+function openHelpModal() {
+  openOverlay(document.getElementById('help-modal'), { focusSelector: '#help-modal-close' });
+}
+
+function closeHelpModal() {
+  closeOverlay(document.getElementById('help-modal'));
+}
+
+function getTopVisibleModal() {
+  const ids = ['confirm-modal', 'help-modal', 'install-modal', 'detail-modal'];
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (isOverlayVisible(el)) return el;
+  }
+  return null;
+}
+
+function closeTopModal() {
+  const confirm = document.getElementById('confirm-modal');
+  if (isOverlayVisible(confirm)) {
+    settleConfirm(false);
+    return true;
+  }
+  const help = document.getElementById('help-modal');
+  if (isOverlayVisible(help)) {
+    closeOverlay(help);
+    return true;
+  }
+  const install = document.getElementById('install-modal');
+  if (isOverlayVisible(install)) {
+    install.style.display = 'none';
+    syncBodyScrollLock();
+    return true;
+  }
+  const detail = document.getElementById('detail-modal');
+  if (isOverlayVisible(detail)) {
+    closeTitleDetail();
+    return true;
+  }
+  return false;
+}
+
+function trapFocus(event) {
+  const modal = getTopVisibleModal();
+  if (!modal) return;
+  const focusables = Array.from(modal.querySelectorAll(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+  )).filter((el) => el.getClientRects().length > 0);
+  if (focusables.length === 0) {
+    event.preventDefault();
+    return;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const active = document.activeElement;
+  if (event.shiftKey) {
+    if (active === first || !modal.contains(active)) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (active === last || !modal.contains(active)) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+function openQuickSearch() {
+  if (state.currentView !== 'dashboard') switchView('dashboard');
+  const panel = document.getElementById('quick-search-panel');
+  const input = document.getElementById('quick-search-input');
+  if (!panel) return;
+  panel.classList.remove('hidden');
+  input?.focus();
+}
+
+function closeQuickSearch() {
+  const panel = document.getElementById('quick-search-panel');
+  const input = document.getElementById('quick-search-input');
+  if (panel) panel.classList.add('hidden');
+  if (input && input.value) {
+    input.value = '';
+    state.dashboardSearch = '';
+    renderTitlesGrid();
+  }
+}
+
+function toggleQuickSearch(forceOpen) {
+  const panel = document.getElementById('quick-search-panel');
+  if (!panel) return;
+  const willOpen = forceOpen ?? panel.classList.contains('hidden');
+  if (willOpen) openQuickSearch();
+  else closeQuickSearch();
+}
+
+function bindPullToRefresh() {
+  const indicator = document.getElementById('pull-indicator');
+  const text = document.getElementById('pull-indicator-text');
+  if (!indicator) return;
+  let startY = 0;
+  let pulling = false;
+  let distance = 0;
+
+  const reset = () => {
+    pulling = false;
+    distance = 0;
+    indicator.classList.remove('visible', 'ready', 'refreshing');
+    if (text) text.textContent = 'Desliza para actualizar';
+  };
+
+  document.addEventListener('touchstart', (event) => {
+    if (!isMobileLayout() || state.isScanning || getTopVisibleModal()) return;
+    if (window.scrollY > 0 || event.touches.length !== 1) return;
+    startY = event.touches[0].clientY;
+    pulling = true;
+    distance = 0;
+  }, { passive: true });
+
+  document.addEventListener('touchmove', (event) => {
+    if (!pulling) return;
+    if (window.scrollY > 0) {
+      reset();
+      return;
+    }
+    distance = event.touches[0].clientY - startY;
+    if (distance <= 0) {
+      indicator.classList.remove('visible', 'ready');
+      return;
+    }
+    const capped = Math.min(distance, 110);
+    const ready = capped >= 72;
+    indicator.classList.add('visible');
+    indicator.classList.toggle('ready', ready);
+    if (text) text.textContent = ready ? 'Suelta para actualizar' : 'Desliza para actualizar';
+  }, { passive: true });
+
+  const finish = () => {
+    if (!pulling) return;
+    const trigger = distance >= 72;
+    pulling = false;
+    if (trigger) {
+      indicator.classList.add('refreshing');
+      indicator.classList.remove('ready');
+      if (text) text.textContent = 'Actualizando...';
+      scrapeAll().finally(() => {
+        setTimeout(reset, 600);
+      });
+    } else {
+      reset();
+    }
+  };
+
+  document.addEventListener('touchend', finish, { passive: true });
+  document.addEventListener('touchcancel', reset, { passive: true });
+}
+
+// ═══════════════════════════════════════
+// Inicialización
+// ═══════════════════════════════════════
+
+async function init() {
+  bindEvents();
+  bindPullToRefresh();
+  hydrateIcons();
   syncYearFilterUi();
-  renderTitlesGrid();
+  syncPillButtons();
+
+  const loadingStatus = document.getElementById('loading-status');
+
+  loadingStatus.textContent = 'Cargando títulos mineros...';
+  await fetchTitles();
+
+  loadingStatus.textContent = 'Cargando resultados previos...';
+  loadPersistedResults();
+
+  loadingStatus.textContent = 'Preparando interfaz...';
+  await new Promise((resolve) => setTimeout(resolve, 400));
+
+  const dateEl = document.getElementById('topbar-date');
+  if (dateEl) {
+    dateEl.textContent = new Date().toLocaleDateString('es-CO', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric'
+    });
+  }
+
+  const lastScan = localStorage.getItem('anna_last_scan');
+  if (lastScan) {
+    const parsed = parseDateValue(lastScan);
+    if (parsed) {
+      state.lastScanAt = /^\d{4}-\d{2}-\d{2}T/.test(lastScan) ? lastScan : parsed.toISOString();
+      updateScanStatusIndicators();
+    } else {
+      const el = document.getElementById('last-scan');
+      if (el) el.innerHTML = `<span>Último escaneo: ${escapeHtml(lastScan)}</span>`;
+      const top = document.getElementById('topbar-last-scan');
+      if (top) top.innerHTML = `${icon('clock', 'mr-1 inline h-3 w-3 align-[-2px]')} <span>Último escaneo: ${escapeHtml(lastScan)}</span>`;
+    }
+  } else {
+    updateScanStatusIndicators();
+  }
+
+  const footerYear = document.getElementById('footer-year');
+  if (footerYear) footerYear.textContent = new Date().getFullYear();
+
+  renderTitlesList();
   renderNotifications();
+  renderTitlesGrid();
   updateStats();
+  renderAttentionPanel();
+  renderActiveFilterChips();
+  renderScanHistory();
+  renderNotificationSettings();
+
+  // Keep relative scan timestamps accurate while the app remains open.
+  window.setInterval(() => {
+    if (document.visibilityState === 'visible') updateScanStatusIndicators();
+  }, 60_000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') updateScanStatusIndicators();
+  });
+
+  try {
+    const viewParam = new URLSearchParams(window.location.search).get('view');
+    if (['dashboard', 'titles', 'notifications', 'settings'].includes(viewParam)) {
+      switchView(viewParam);
+    }
+  } catch {
+    // URL inválida
+  }
+
+  loadingStatus.textContent = '¡Listo!';
+  await new Promise((resolve) => setTimeout(resolve, 250));
+
+  document.getElementById('loading-screen').classList.add('fade-out');
+  setTimeout(() => {
+    document.getElementById('loading-screen').style.display = 'none';
+    document.getElementById('main-app').classList.remove('hidden');
+  }, 500);
+
+  if (!isMobileLayout()) {
+    const collapsed = localStorage.getItem('anna_sidebar_collapsed') === '1';
+    setSidebarCollapsed(collapsed);
+  }
 }
 
-/**
- * Controles críticos en delegación global: el menú hamburguesa funciona
- * desde el primer instante y aunque init() todavía esté cargando datos.
- */
+// ═══════════════════════════════════════
+// Importar / exportar títulos
+// ═══════════════════════════════════════
+
+async function handleBulkImportFile(file) {
+  let content = '';
+  try {
+    content = await file.text();
+  } catch {
+    showToast('No se pudo leer el archivo', 'error');
+    return;
+  }
+
+  const existingUpper = new Set(state.titles.map((t) => String(t).toUpperCase()));
+  const added = [];
+  const configs = {};
+  const pushTitle = (raw) => {
+    const cleaned = String(raw || '').toUpperCase().trim();
+    if (!cleaned || !PLACA_REGEX.test(cleaned) || existingUpper.has(cleaned)) return false;
+    existingUpper.add(cleaned);
+    state.titles.push(cleaned);
+    added.push(cleaned);
+    return true;
+  };
+
+  let parsedJson = null;
+  try {
+    parsedJson = JSON.parse(content);
+  } catch {
+    parsedJson = null;
+  }
+
+  if (Array.isArray(parsedJson)) {
+    parsedJson.forEach((item) => {
+      if (typeof item === 'string') pushTitle(item);
+      else if (item && typeof item === 'object') pushTitle(item.placa || item.Placa || item.title || '');
+    });
+  } else if (parsedJson && parsedJson.version === '2.0' && Array.isArray(parsedJson.titles)) {
+    parsedJson.titles.forEach((item) => {
+      const cleaned = String(item || '').toUpperCase().trim();
+      if (pushTitle(cleaned) && parsedJson.configs && parsedJson.configs[item]) {
+        configs[cleaned] = parsedJson.configs[item];
+      }
+    });
+  } else {
+    const lines = content.split(/[\r\n]+/).filter((l) => l.trim());
+    lines.forEach((line) => {
+      const columns = line.split(/[,;\t]/).map((c) => c.trim());
+      const placaRaw = columns[0];
+      if (!placaRaw || /placa/i.test(placaRaw)) return;
+      const cleaned = placaRaw.toUpperCase();
+      if (!pushTitle(cleaned)) return;
+      const existing = state.results.get(cleaned) || { hasNotifications: false, notifications: [] };
+      if (columns[1] && columns[1].length > 2) existing.titular = columns[1].toUpperCase();
+      const tipo = columns[2] && columns[2].length > 2
+        ? columns[2]
+        : (state.currentTitlesTab === 'aplicaciones' ? 'Aplicación' : 'Título');
+      existing.tipo = tipo;
+      existing.userDefinedTipo = tipo;
+      state.results.set(cleaned, existing);
+    });
+  }
+
+  if (added.length === 0) {
+    showToast('No se encontraron títulos nuevos válidos', 'info');
+    return;
+  }
+
+  const defaultTipo = state.currentTitlesTab === 'aplicaciones' ? 'Aplicación' : 'Título';
+  added.forEach((placa) => {
+    const existing = state.results.get(placa) || { hasNotifications: false, notifications: [] };
+    const conf = configs[placa];
+    if (conf) {
+      if (!existing.tipo) existing.tipo = conf.tipo || defaultTipo;
+      if (conf.userDefinedTipo !== undefined) existing.userDefinedTipo = conf.userDefinedTipo;
+      if (conf.userDefinedMineral !== undefined) existing.userDefinedMineral = conf.userDefinedMineral;
+      if (conf.mineral !== undefined) existing.mineral = conf.mineral;
+      if (conf.titular !== undefined) existing.titular = conf.titular;
+    }
+    if (!existing.tipo) existing.tipo = defaultTipo;
+    if (!Array.isArray(existing.notifications)) existing.notifications = [];
+    state.results.set(placa, existing);
+  });
+
+  await saveTitles(state.titles);
+  persistResults();
+  renderTitlesList();
+  renderTitlesGrid();
+  updateStats();
+  setAddTitleError('');
+  showToast(`${added.length} título(s) importado(s)`, 'success');
+}
+
+function exportTitlesBackup() {
+  const exportData = {
+    version: '2.0',
+    exportedAt: new Date().toISOString(),
+    titles: state.titles,
+    configs: {}
+  };
+  state.titles.forEach((placa) => {
+    const res = state.results.get(placa);
+    if (!res) return;
+    exportData.configs[placa] = {
+      userDefinedTipo: res.userDefinedTipo,
+      userDefinedMineral: res.userDefinedMineral,
+      tipo: res.tipo,
+      mineral: res.mineral,
+      titular: res.titular
+    };
+  });
+  downloadTextFile('anna_titulos_backup.json', JSON.stringify(exportData, null, 2), 'application/json;charset=utf-8');
+  showToast(`Exportados ${state.titles.length} título(s)`, 'success');
+}
+
+// ═══════════════════════════════════════
+// Mantenimiento
+// ═══════════════════════════════════════
+
+function confirmClearResults() {
+  confirmAction({
+    title: 'Limpiar resultados locales',
+    message: 'Se borrarán los resultados de escaneo guardados en este dispositivo (notificaciones, estados resueltos y fechas). Tus títulos se conservan.',
+    confirmText: 'Limpiar resultados',
+    tone: 'danger',
+    iconName: 'trash-2'
+  }).then((confirmed) => {
+    if (!confirmed) return;
+    state.results.clear();
+    state.resolvedNotifications.clear();
+    persistResults();
+    refreshAfterDataChange();
+    showToast('Resultados limpiados', 'success');
+  });
+}
+
+function confirmClearScanHistory() {
+  confirmAction({
+    title: 'Borrar historial de escaneos',
+    message: 'Se eliminará el registro local de los últimos escaneos y sus cambios detectados.',
+    confirmText: 'Borrar historial',
+    tone: 'danger',
+    iconName: 'history'
+  }).then((confirmed) => {
+    if (!confirmed) return;
+    state.scanHistory = [];
+    persistScanHistory();
+    renderScanHistory();
+    showToast('Historial de escaneos borrado', 'success');
+  });
+}
+
+// ═══════════════════════════════════════
+// Inicio
+// ═══════════════════════════════════════
+
 function bindCriticalControls() {
   document.addEventListener('click', (event) => {
     const target = event.target instanceof Element ? event.target : null;
@@ -1597,118 +3777,25 @@ function bindCriticalControls() {
       setSidebarOpen(false);
       return;
     }
-    const backdrop = document.getElementById('sidebar-backdrop');
-    if (backdrop && (target === backdrop || target.closest('#sidebar-backdrop'))) {
+    if (target.closest('#sidebar-backdrop')) {
       setSidebarOpen(false);
     }
   });
 }
 
-function switchView(viewName) {
-  state.currentView = viewName;
-  
-  // Update nav buttons
-  document.querySelectorAll('.nav-btn').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.view === viewName);
-  });
-  
-  // Update views
-  document.querySelectorAll('.view').forEach(view => {
-    view.classList.toggle('active', view.id === `view-${viewName}`);
-  });
-  
-  // Update page title
-  const titles = {
-    dashboard: 'Dashboard',
-    titles: 'Mis Títulos',
-    notifications: 'Notificaciones',
-    settings: 'Configuración'
-  };
-  document.getElementById('page-title').textContent = titles[viewName] || viewName;
-  
-  // Render view-specific content
-  if (viewName === 'titles') renderTitlesList();
-  if (viewName === 'notifications') renderNotifications();
-  
-  // Close sidebar on mobile and volver arriba
-  setSidebarOpen(false);
-  window.scrollTo(0, 0);
-}
-
-// ═══════════════════════════════════════
-// Initialization
-// ═══════════════════════════════════════
-
-async function init() {
-  // Vincular eventos desde el inicio: el menú móvil no debe depender de la carga de datos.
-  bindEvents();
-  syncYearFilterUi();
-
-  const loadingStatus = document.getElementById('loading-status');
-  
-  // Step 1: Load titles
-  loadingStatus.textContent = 'Cargando títulos mineros...';
-  await fetchTitles();
-  
-  // Step 2: Load persisted results
-  loadingStatus.textContent = 'Cargando resultados previos...';
-  loadPersistedResults();
-  
-  // Step 3: Setup UI
-  loadingStatus.textContent = 'Preparando interfaz...';
-  await new Promise(r => setTimeout(r, 500));
-  
-  // Update date
-  const dateEl = document.getElementById('topbar-date');
-  dateEl.textContent = new Date().toLocaleDateString('es-CO', {
-    weekday: 'long',
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric'
-  });
-  
-  // Restore last scan
-  const lastScan = localStorage.getItem('anna_last_scan');
-  if (lastScan) {
-    document.getElementById('last-scan').innerHTML = `<span>Último escaneo: ${lastScan}</span>`;
-  }
-
-  // Footer year
-  const footerYear = document.getElementById('footer-year');
-  if (footerYear) footerYear.textContent = new Date().getFullYear();
-  
-  // Initial renders
-  renderTitlesGrid();
-  renderNotifications();
-  updateStats();
-  
-  // Hide loading, show app
-  loadingStatus.textContent = '¡Listo!';
-  await new Promise(r => setTimeout(r, 300));
-  
-  document.getElementById('loading-screen').classList.add('fade-out');
-  setTimeout(() => {
-    document.getElementById('loading-screen').style.display = 'none';
-    document.getElementById('main-app').classList.remove('hidden');
-  }, 600);
-  
-  // Restore desktop sidebar state
-  if (!isMobileLayout()) {
-    const collapsed = localStorage.getItem('anna_sidebar_collapsed') === '1';
-    setSidebarCollapsed(collapsed);
-  }
+bindCriticalControls();
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', init);
+} else {
+  init();
 }
 
 function bindEvents() {
-  // Navigation
-  document.querySelectorAll('.nav-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      switchView(btn.dataset.view);
-    });
+  // Navegación (sidebar y barra inferior móvil)
+  document.querySelectorAll('.nav-btn[data-view], .bottom-nav-btn[data-view]').forEach((btn) => {
+    btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
-  
-  // Sidebar: el toggle, cierre y backdrop se manejan por delegación global
-  // en bindCriticalControls() para que funcionen en táctil desde el primer toque.
+
   mobileLayoutQuery.addEventListener?.('change', () => {
     setSidebarOpen(false);
     if (!isMobileLayout()) {
@@ -1716,335 +3803,206 @@ function bindEvents() {
       setSidebarCollapsed(collapsed);
     }
   });
-  
-  // Scan all
-  document.getElementById('scan-all-btn').addEventListener('click', scrapeAll);
-  document.getElementById('refresh-btn').addEventListener('click', scrapeAll);
-  
-  // Cancel scan
-  document.getElementById('progress-cancel').addEventListener('click', cancelScan);
-  
-  // Quick search
-  const toggleQuickSearch = (forceOpen) => {
-    const panel = document.getElementById('quick-search-panel');
-    const input = document.getElementById('quick-search-input');
-    if (!panel) return;
-    const willOpen = forceOpen ?? panel.classList.contains('hidden');
-    panel.classList.toggle('hidden', !willOpen);
-    if (willOpen) {
-      input?.focus();
-    } else if (input && input.value) {
-      input.value = '';
-      renderTitlesGrid();
-    }
-  };
 
-  document.getElementById('quick-search-btn').addEventListener('click', () => {
-    toggleQuickSearch();
-  });
-  
-  document.getElementById('quick-search-close')?.addEventListener('click', () => {
-    const panel = document.getElementById('quick-search-panel');
-    if (panel) panel.classList.add('hidden');
-    const input = document.getElementById('quick-search-input');
-    const hadValue = Boolean(input?.value);
-    if (input) input.value = '';
-    if (hadValue) renderTitlesGrid();
-  });
-  
-  document.getElementById('quick-search-input').addEventListener('input', () => {
+  // Escaneo
+  document.getElementById('scan-all-btn')?.addEventListener('click', () => { scrapeAll(); });
+  document.getElementById('refresh-btn')?.addEventListener('click', () => { scrapeAll(); });
+  document.getElementById('bottom-scan-btn')?.addEventListener('click', () => { scrapeAll(); });
+  document.getElementById('progress-cancel')?.addEventListener('click', cancelScan);
+
+  // Búsqueda rápida del dashboard
+  document.getElementById('quick-search-btn')?.addEventListener('click', () => toggleQuickSearch());
+  document.getElementById('quick-search-close')?.addEventListener('click', closeQuickSearch);
+  document.getElementById('quick-search-input')?.addEventListener('input', (e) => {
+    state.dashboardSearch = e.target.value || '';
     renderTitlesGrid();
   });
-  
-  document.querySelectorAll('.dash-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      const current = e.currentTarget;
-      const type = current.dataset.filterType;
-      if (type === 'year') {
-        setYearFilter(current.dataset.value || '');
+
+  // Filtros del dashboard
+  document.querySelectorAll('.dash-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const type = btn.dataset.filterType;
+      const value = btn.dataset.value || '';
+      if (type === 'mineral') state.dashboardMineral = value;
+      else if (type === 'etapa') state.dashboardEtapa = value;
+      else if (type === 'year') {
+        setYearFilter(value);
         return;
       }
-      document.querySelectorAll(`.dash-btn[data-filter-type="${type}"]`).forEach(b => b.classList.remove('active'));
-      current.classList.add('active');
-      renderTitlesGrid();
+      refreshDashboard();
     });
   });
 
-  // El selector de año de Notificaciones y los botones de año del Dashboard
-  // comparten el mismo estado/filtro global.
   document.getElementById('filter-notif-year')?.addEventListener('change', (e) => {
     setYearFilter(e.target.value);
   });
-  
-  // Filter pills
-  document.querySelectorAll('.pill').forEach(pill => {
+  document.getElementById('filter-notif-month')?.addEventListener('change', (e) => {
+    state.notifMonthFilter = e.target.value;
+    syncYearFilterUi();
+    refreshDashboard({ notifications: true });
+    renderActiveFilterChips();
+    if (state.modalPlaca && isOverlayVisible(document.getElementById('detail-modal'))) {
+      renderTitleDetail(state.modalPlaca, { preserveScroll: true });
+    }
+  });
+
+  document.querySelectorAll('.pill').forEach((pill) => {
     pill.addEventListener('click', () => {
-      document.querySelectorAll('.pill').forEach(p => p.classList.remove('active'));
-      pill.classList.add('active');
-      state.currentFilter = pill.dataset.filter;
-      renderTitlesGrid();
+      state.currentFilter = pill.dataset.filter || 'all';
+      refreshDashboard();
     });
   });
-  
-  // Tabs switching in Titles Management
-  document.querySelectorAll('.tab-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      document.querySelectorAll('.tab-btn').forEach(b => {
-        b.classList.remove('active');
-        b.style.borderBottom = 'none';
-        b.style.color = 'var(--text-secondary)';
-        b.style.fontWeight = 'normal';
-      });
-      e.currentTarget.classList.add('active');
-      e.currentTarget.style.borderBottom = '2px solid var(--accent-blue)';
-      e.currentTarget.style.color = 'var(--text)';
-      e.currentTarget.style.fontWeight = '600';
-      state.currentTitlesTab = e.currentTarget.dataset.tab;
+
+  document.getElementById('attention-content')?.addEventListener('click', (e) => {
+    const item = e.target instanceof Element ? e.target.closest('[data-attention-placa]') : null;
+    if (!item) return;
+    showTitleDetail(item.dataset.attentionPlaca);
+  });
+
+  document.getElementById('attention-view-all')?.addEventListener('click', () => {
+    state.currentFilter = 'alerts';
+    refreshDashboard();
+    document.getElementById('titles-grid')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+
+  document.getElementById('active-filters')?.addEventListener('click', (e) => {
+    const btn = e.target instanceof Element ? e.target.closest('[data-clear-chip]') : null;
+    if (!btn) return;
+    const type = btn.dataset.clearChip;
+    if (type === 'all') clearDashboardFilters();
+    else clearDashboardFilter(type);
+  });
+
+  // Gestión de títulos
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.currentTitlesTab = btn.dataset.tab || 'titulos';
+      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
       renderTitlesList();
     });
   });
-  
-  // Add title
-  document.getElementById('add-title-btn').addEventListener('click', () => {
-    const input = document.getElementById('add-title-input');
-    const values = input.value.split(',').map(v => v.trim()).filter(v => v);
-    values.forEach(v => addTitle(v));
-    input.value = '';
+
+  document.querySelectorAll('.subtab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.currentMineralFilter = btn.dataset.mineral || 'todos';
+      document.querySelectorAll('.subtab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      renderTitlesList();
+      renderTitlesGrid();
+    });
   });
-  
-  document.getElementById('add-title-input').addEventListener('keypress', (e) => {
+
+  document.getElementById('add-title-btn')?.addEventListener('click', submitNewTitles);
+  const addTitleInput = document.getElementById('add-title-input');
+  addTitleInput?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
-      const input = e.target;
-      const values = input.value.split(',').map(v => v.trim()).filter(v => v);
-      values.forEach(v => addTitle(v));
-      input.value = '';
+      e.preventDefault();
+      submitNewTitles();
     }
   });
-  
-  // Bulk import
+  addTitleInput?.addEventListener('input', () => setAddTitleError(''));
+
   const bulkBtn = document.getElementById('bulk-import-btn');
   const bulkFile = document.getElementById('bulk-import-file');
   if (bulkBtn && bulkFile) {
-    bulkBtn.addEventListener('click', () => {
-      bulkFile.click();
-    });
-    
+    bulkBtn.addEventListener('click', () => bulkFile.click());
     bulkFile.addEventListener('change', async (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      
-      const reader = new FileReader();
-      reader.onload = async (event) => {
-        const content = event.target.result;
-        
-        // Try parsing as JSON first
-        try {
-          const parsedData = JSON.parse(content);
-          if (Array.isArray(parsedData)) {
-            let addedCount = 0;
-            parsedData.forEach(t => {
-              if (t && typeof t === 'string' && !state.titles.includes(t)) {
-                state.titles.push(t);
-                addedCount++;
-              }
-            });
-            if (addedCount > 0) {
-              await saveTitles(state.titles);
-              renderTitlesList();
-              renderTitlesGrid();
-              updateStats();
-              showToast(`Se importaron ${addedCount} títulos correctamente`, 'success');
-            } else {
-              showToast('No se encontraron títulos nuevos en el archivo JSON', 'info');
-            }
-            return;
-          } else if (parsedData && parsedData.version === '2.0' && Array.isArray(parsedData.titles)) {
-            let addedCount = 0;
-            parsedData.titles.forEach(t => {
-              if (t && typeof t === 'string' && !state.titles.includes(t)) {
-                state.titles.push(t);
-                addedCount++;
-              }
-              if (parsedData.configs && parsedData.configs[t]) {
-                const conf = parsedData.configs[t];
-                const res = state.results.get(t) || { hasNotifications: false, notifications: [] };
-                if (conf.userDefinedTipo !== undefined) res.userDefinedTipo = conf.userDefinedTipo;
-                if (conf.userDefinedMineral !== undefined) res.userDefinedMineral = conf.userDefinedMineral;
-                if (conf.tipo !== undefined) res.tipo = conf.tipo;
-                if (conf.mineral !== undefined) res.mineral = conf.mineral;
-                if (conf.titular !== undefined) res.titular = conf.titular;
-                state.results.set(t, res);
-              }
-            });
-            persistResults();
-            if (addedCount > 0) {
-              await saveTitles(state.titles);
-            }
-            renderTitlesList();
-            renderTitlesGrid();
-            updateStats();
-            showToast(`Restauración exitosa: configuraciones y ${addedCount} títulos importados`, 'success');
-            return;
-          }
-        } catch(e) {
-          // Not JSON, continue with CSV/TXT
-        }
-        
-        const lines = content.split(/[\r\n]+/).filter(l => l.trim());
-        let addedCount = 0;
-        
-        lines.forEach(line => {
-          const columns = line.split(/[,;\t]/).map(c => c.trim());
-          const placaRaw = columns[0];
-          if (!placaRaw) return;
-          
-          const cleaned = placaRaw.toUpperCase();
-          if (cleaned.length > 2 && !state.titles.includes(cleaned) && !cleaned.toLowerCase().includes('placa')) {
-            state.titles.push(cleaned);
-            addedCount++;
-            
-            if (columns[1] || columns[2]) {
-              const existing = state.results.get(cleaned) || { hasNotifications: false, notifications: [] };
-              if (columns[1] && columns[1].length > 2) existing.titular = columns[1].toUpperCase();
-              if (columns[2] && columns[2].length > 2) {
-                existing.tipo = columns[2];
-                existing.userDefinedTipo = columns[2];
-              } else {
-                const defaultTipo = state.currentTitlesTab === 'aplicaciones' ? 'Aplicación' : 'Título';
-                existing.tipo = defaultTipo;
-                existing.userDefinedTipo = defaultTipo;
-              }
-              state.results.set(cleaned, existing);
-            } else {
-              const defaultTipo = state.currentTitlesTab === 'aplicaciones' ? 'Aplicación' : 'Título';
-              const existing = state.results.get(cleaned) || { hasNotifications: false, notifications: [] };
-              existing.tipo = defaultTipo;
-              existing.userDefinedTipo = defaultTipo;
-              state.results.set(cleaned, existing);
-            }
-          }
-        });
-        
-        if (addedCount > 0) {
-          await saveTitles(state.titles);
-          persistResults();
-          renderTitlesList();
-          renderTitlesGrid();
-          updateStats();
-          showToast(`✅ Se importaron ${addedCount} títulos correctamente`, 'success');
-        } else {
-          showToast('No se encontraron títulos nuevos válidos', 'info');
-        }
-        bulkFile.value = ''; 
-      };
-      reader.readAsText(file);
+      const file = e.target.files && e.target.files[0];
+      if (file) await handleBulkImportFile(file);
+      bulkFile.value = '';
     });
   }
-  
-  // Modal close
-  document.getElementById('modal-close').addEventListener('click', closeTitleDetail);
-  
-  document.getElementById('detail-modal').addEventListener('click', (e) => {
-    if (e.target === document.getElementById('detail-modal')) {
-      closeTitleDetail();
-    }
+  document.getElementById('bulk-export-btn')?.addEventListener('click', exportTitlesBackup);
+
+  // Modal de detalle con pestañas
+  document.getElementById('modal-close')?.addEventListener('click', closeTitleDetail);
+  document.getElementById('detail-modal')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeTitleDetail();
   });
-  
-  // Settings
-  document.getElementById('clear-cache-btn')?.addEventListener('click', async () => {
-    await clearCache();
+  document.querySelectorAll('.modal-tab').forEach((btn) => {
+    btn.addEventListener('click', () => setModalTab(btn.dataset.modalTab));
+    btn.addEventListener('keydown', (e) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      e.preventDefault();
+      const tabs = Array.from(document.querySelectorAll('.modal-tab'));
+      let idx = tabs.indexOf(btn);
+      if (e.key === 'ArrowLeft') idx = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'ArrowRight') idx = (idx + 1) % tabs.length;
+      else if (e.key === 'Home') idx = 0;
+      else idx = tabs.length - 1;
+      const next = tabs[idx];
+      setModalTab(next.dataset.modalTab);
+      next.focus();
+    });
   });
-  
-  document.getElementById('clear-results-btn')?.addEventListener('click', () => {
-    state.results.clear();
-    localStorage.removeItem('anna_results');
-    renderTitlesGrid();
+
+  // Confirmaciones
+  document.getElementById('confirm-ok')?.addEventListener('click', () => settleConfirm(true));
+  document.getElementById('confirm-cancel')?.addEventListener('click', () => settleConfirm(false));
+  document.getElementById('confirm-modal')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) settleConfirm(false);
+  });
+
+  // Guía rápida
+  ['help-btn', 'sidebar-help-btn', 'open-help-btn'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('click', openHelpModal);
+  });
+  document.getElementById('help-modal-close')?.addEventListener('click', closeHelpModal);
+  document.getElementById('help-modal')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeHelpModal();
+  });
+
+  // Notificaciones
+  document.getElementById('notif-search-input')?.addEventListener('input', (e) => {
+    state.notifSearch = e.target.value || '';
     renderNotifications();
-    updateStats();
-    showToast('Resultados limpiados', 'success');
   });
-  
-  // Keyboard shortcuts
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      closeTitleDetail();
-      setSidebarOpen(false);
+  document.querySelectorAll('.notif-quick-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.notifQuickFilter = btn.dataset.quickFilter || 'all';
+      renderNotifications();
+    });
+  });
+  document.getElementById('clear-notif-filters')?.addEventListener('click', clearNotificationFilters);
+  document.getElementById('mark-visible-resolved-btn')?.addEventListener('click', markVisibleNotificationsResolved);
+  document.getElementById('export-notifications-csv')?.addEventListener('click', exportNotificationsCSV);
+  document.getElementById('export-notifications-pdf')?.addEventListener('click', exportNotificationsPDF);
+
+  // Configuración
+  document.getElementById('pwa-notify-btn')?.addEventListener('click', toggleNotificationPreference);
+  document.getElementById('pwa-notify-test-btn')?.addEventListener('click', sendTestNotification);
+  document.getElementById('clear-cache-btn')?.addEventListener('click', clearCache);
+  document.getElementById('clear-results-btn')?.addEventListener('click', confirmClearResults);
+  document.getElementById('clear-scan-history-btn')?.addEventListener('click', confirmClearScanHistory);
+
+  // Teclado global
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      const installModal = document.getElementById('install-modal');
+      if (isOverlayVisible(installModal)) return;
+      if (closeTopModal()) {
+        event.preventDefault();
+        return;
+      }
+      const sidebar = document.getElementById('sidebar');
+      if (isMobileLayout() && sidebar?.classList.contains('open')) {
+        setSidebarOpen(false);
+        event.preventDefault();
+        return;
+      }
       const panel = document.getElementById('quick-search-panel');
       if (panel && !panel.classList.contains('hidden')) {
-        panel.classList.add('hidden');
-        const input = document.getElementById('quick-search-input');
-        if (input && input.value) {
-          input.value = '';
-          renderTitlesGrid();
-        }
+        closeQuickSearch();
+        event.preventDefault();
       }
+      return;
     }
-    if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
-      e.preventDefault();
-      const panel = document.getElementById('quick-search-panel');
-      const input = document.getElementById('quick-search-input');
-      if (!panel) return;
-      const willOpen = panel.classList.contains('hidden');
-      panel.classList.toggle('hidden', !willOpen);
-      if (willOpen) {
-        input?.focus();
-      } else if (input && input.value) {
-        input.value = '';
-        renderTitlesGrid();
-      }
+    if (event.key === 'Tab') {
+      trapFocus(event);
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      toggleQuickSearch();
     }
   });
 }
-
-// Start the app
-bindCriticalControls();
-document.addEventListener('DOMContentLoaded', init);
-
-// Custom Initializations and Event Listeners
-state.currentMineralFilter = 'todos';
-state.notifYearFilter = '';
-
-document.addEventListener('DOMContentLoaded', () => {
-  // Mineral Filter Tabs
-  document.querySelectorAll('.subtab-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      const current = e.currentTarget;
-      document.querySelectorAll('.subtab-btn').forEach(b => b.classList.remove('active'));
-      current.classList.add('active');
-      state.currentMineralFilter = current.dataset.mineral;
-      renderTitlesList();
-      renderTitlesGrid();
-    });
-  });
-
-  // Export Titles
-  document.getElementById('bulk-export-btn')?.addEventListener('click', () => {
-    const exportData = {
-      version: '2.0',
-      titles: state.titles,
-      configs: {}
-    };
-    state.titles.forEach(placa => {
-      const res = state.results.get(placa);
-      if (res) {
-        exportData.configs[placa] = {
-          userDefinedTipo: res.userDefinedTipo,
-          userDefinedMineral: res.userDefinedMineral,
-          tipo: res.tipo,
-          mineral: res.mineral,
-          titular: res.titular
-        };
-      }
-    });
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(exportData, null, 2));
-    const downloadAnchorNode = document.createElement('a');
-    downloadAnchorNode.setAttribute('href', dataStr);
-    downloadAnchorNode.setAttribute('download', 'anna_titulos_backup.json');
-    document.body.appendChild(downloadAnchorNode);
-    downloadAnchorNode.click();
-    downloadAnchorNode.remove();
-  });
-
-  // Year Filter for Notifications (listener registrado en bindEvents)
-});
-

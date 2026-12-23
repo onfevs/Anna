@@ -29,10 +29,91 @@ export function syncBodyScrollLock() {
     Boolean(sidebar?.classList.contains('open')) &&
     !window.matchMedia('(min-width: 768px)').matches;
   const overlayOpen = Array.from(
-    document.querySelectorAll('.modal-overlay, .progress-overlay')
+    document.querySelectorAll('.modal-overlay')
   ).some((el) => window.getComputedStyle(el).display !== 'none');
 
   document.body.classList.toggle('scroll-locked', sidebarOpen || overlayOpen);
+}
+
+// ───────────────────────── Avisos PWA ─────────────────────────
+
+const NOTIFY_PREF_KEY = 'anna_notify_enabled';
+
+export function notificationsSupported() {
+  return typeof window !== 'undefined' && 'Notification' in window;
+}
+
+export function getNotificationState() {
+  if (!notificationsSupported()) {
+    return { supported: false, permission: 'unsupported', enabled: false };
+  }
+  const permission = Notification.permission;
+  const pref = localStorage.getItem(NOTIFY_PREF_KEY);
+  return {
+    supported: true,
+    permission,
+    enabled: permission === 'granted' && pref !== '0'
+  };
+}
+
+export async function requestNotifications() {
+  if (!notificationsSupported()) {
+    return { supported: false, permission: 'unsupported', enabled: false };
+  }
+  let permission = Notification.permission;
+  if (permission === 'default') {
+    try {
+      permission = await Notification.requestPermission();
+    } catch {
+      permission = Notification.permission;
+    }
+  }
+  if (permission === 'granted') {
+    try {
+      localStorage.setItem(NOTIFY_PREF_KEY, '1');
+    } catch {
+      // localStorage no disponible
+    }
+  }
+  return getNotificationState();
+}
+
+export function disableNotifications() {
+  try {
+    localStorage.setItem(NOTIFY_PREF_KEY, '0');
+  } catch {
+    // localStorage no disponible
+  }
+  return getNotificationState();
+}
+
+export async function showAppNotification(title, options = {}) {
+  if (!notificationsSupported() || Notification.permission !== 'granted') return false;
+  const payload = {
+    icon: '/icons/anna-icon-192-v3.png',
+    badge: '/icons/anna-icon-192-v3.png',
+    tag: options.tag || 'anna-update',
+    renotify: true,
+    data: { url: options.url || '/' },
+    ...options
+  };
+  try {
+    if ('serviceWorker' in navigator) {
+      const registration = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise((resolve) => setTimeout(() => resolve(null), 1500))
+      ]);
+      if (registration?.showNotification) {
+        await registration.showNotification(title, payload);
+        return true;
+      }
+    }
+    new Notification(title, payload);
+    return true;
+  } catch (error) {
+    console.warn('No se pudo mostrar la notificación:', error);
+    return false;
+  }
 }
 
 export function initPwa() {
