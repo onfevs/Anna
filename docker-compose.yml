@@ -1,0 +1,15 @@
+services:
+  anna:
+    build: .
+    ports:
+      - "3001:3001"
+    environment:
+      - PORT=3001
+      - SCRAPE_CONCURRENCY=4
+      - CACHE_TTL_MS=900000
+    volumes:
+      - anna-data:/data
+    restart: unless-stopped
+
+volumes:
+  anna-data:

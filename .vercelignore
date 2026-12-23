@@ -1,0 +1,9 @@
+# Artefactos que no deben subirse al deployment (límite de 100 MB en Vercel Hobby)
+node_modules
+.git
+.vercel
+dist
+screenshots
+scratch
+*.log
+anna_titulos_backup*.json

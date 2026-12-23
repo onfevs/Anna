@@ -1,2 +1,76 @@
-# Anna
+# ANNA — Monitor de Títulos Mineros ANM
 
+Frontend Vite + backend Express que consulta las notificaciones por avisos de la ANM por HTTP directo (sin Chromium) y extrae enlaces/metadatos de los PDFs con `unpdf`.
+
+## Desarrollo local
+
+Requiere Node.js 24+.
+
+```bash
+npm install
+npm run dev:all      # Vite en :5173 + backend en :3001
+# o
+npm run build && npm start   # backend sirve dist/ en :3001
+```
+
+## Deploy en Vercel
+
+El error de "límite de 100 MB" se debía a que el proyecto incluía `screenshots/` (~106 MB) y dependencias pesadas (`puppeteer`, `pdf-parse`, `pdfjs-dist`). Ahora:
+
+- `.vercelignore` excluye `screenshots/`, `.git/`, `node_modules/`, `dist/`, `scratch/` y respaldos.
+- Ya no se usa Puppeteer/Chromium ni se generan capturas.
+- Las dependencias de producción son solo `express`, `cors` y `unpdf` (~3 MB).
+- `vercel.json` compila Vite a `dist/` y enruta `/api/*` a `api/index.js` (Express como Vercel Function, `maxDuration: 60`).
+
+```bash
+npx vercel          # preview
+npx vercel --prod   # producción
+```
+
+Notas para Vercel:
+
+- El frontend guarda títulos y resultados en `localStorage`; el backend en serverless usa `/tmp` para `titles.json` (efímero). Para persistencia real usa Docker con volumen.
+- El frontend escanea los títulos en paralelo (4 requests concurrentes a `/api/scrape/:placa`), así cada request queda dentro del límite de ejecución.
+- `/api/scrape-all` existe para uso self-hosted/Docker; con 100+ títulos puede superar el timeout de una función serverless.
+
+## Deploy con Docker (recomendado para producción)
+
+```bash
+docker compose up -d --build
+# http://localhost:3001
+```
+
+La imagen multi-stage usa `node:24-alpine`, instala solo dependencias de producción y guarda `titles.json` en el volumen `/data`.
+
+## Variables de entorno
+
+| Variable | Default | Descripción |
+|---|---|---|
+| `PORT` | `3001` | Puerto HTTP |
+| `TITLES_FILE` | `titles.json` (o `/tmp/anna-titles.json` en Vercel) | Archivo de títulos |
+| `SCRAPE_CONCURRENCY` | `4` | Títulos en paralelo en `/api/scrape-all` |
+| `NOTIFICATION_CONCURRENCY` | `4` | PDFs de una placa procesados en paralelo |
+| `CACHE_TTL_MS` | `900000` | TTL de caché de resultados (15 min) |
+| `PDF_CACHE_TTL_MS` | `3600000` | TTL de caché de PDFs de tablas (1 h) |
+| `METADATA_CACHE_TTL_MS` | `21600000` | TTL de caché de metadatos (6 h) |
+| `MIN_YEAR` | `2025` | Año mínimo de notificaciones a incluir |
+| `MAX_PAGES` | `10` | Máximo de páginas de resultados por placa |
+| `REQUEST_TIMEOUT_MS` | `30000` | Timeout por petición HTTP |
+| `REQUEST_RETRIES` | `2` | Reintentos por petición |
+
+## API
+
+- `GET /api/health`
+- `GET /api/titles`
+- `POST /api/titles` `{ "titles": [...] }`
+- `GET /api/scrape/:placa`
+- `GET /api/scrape-all`
+- `POST /api/clear-cache`
+
+## Mejoras de eficiencia
+
+- Scraping por HTTP directo (la vista Drupal acepta `?field_pla_tit_min_value=...&page=N`), sin lanzar Chromium.
+- Paginación real de resultados y filtro por año (`MIN_YEAR`).
+- Caché en memoria por placa, por PDF de tabla (compartido entre títulos) y por PDF de resolución; deduplicación de peticiones concurrentes.
+- Escaneo paralelo desde el frontend y en `/api/scrape-all`.
+- Sin capturas de pantalla por escaneo (se eliminó el cuello de botella de `screenshot fullPage` y ~106 MB de artefactos).

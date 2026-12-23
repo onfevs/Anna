@@ -1,0 +1,11 @@
+node_modules
+.git
+.vercel
+dist
+screenshots
+scratch
+*.log
+anna_titulos_backup*.json
+Dockerfile
+docker-compose.yml
+README.md

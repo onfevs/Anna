@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ANNA — Monitor de Títulos Mineros ANM</title>
+  <meta name="description" content="Monitorea automáticamente las notificaciones por avisos de tus títulos mineros en la Agencia Nacional de Minería (ANM) de Colombia." />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⛏️</text></svg>">
+  <link rel="stylesheet" href="/src/style.css" />
+  <style>
+    select.filter-dropdown {
+      background-color: #1e1e2d !important;
+      color: #ffffff !important;
+    }
+    select.filter-dropdown option {
+      background-color: #1e1e2d !important;
+      color: #ffffff !important;
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <!-- Loading Screen -->
+    <div id="loading-screen" class="loading-screen">
+      <div class="loading-content">
+        <div class="loading-icon">
+          <svg viewBox="0 0 80 80" class="mountain-icon">
+            <defs>
+              <linearGradient id="grad1" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" style="stop-color:#f59e0b;stop-opacity:1" />
+                <stop offset="100%" style="stop-color:#ef4444;stop-opacity:1" />
+              </linearGradient>
+            </defs>
+            <polygon points="40,8 72,62 8,62" fill="url(#grad1)" opacity="0.9"/>
+            <polygon points="55,22 80,62 30,62" fill="#f97316" opacity="0.6"/>
+            <line x1="40" y1="8" x2="40" y2="35" stroke="white" stroke-width="2" opacity="0.5"/>
+          </svg>
+        </div>
+        <h1 class="loading-title">ANNA</h1>
+        <p class="loading-subtitle">Monitor de Títulos Mineros</p>
+        <div class="loading-bar">
+          <div class="loading-bar-fill"></div>
+        </div>
+        <p class="loading-status" id="loading-status">Iniciando sistema...</p>
+      </div>
+    </div>
+
+    <!-- Main App -->
+    <div id="main-app" class="main-app hidden">
+      <!-- Sidebar -->
+      <aside class="sidebar" id="sidebar">
+        <div class="sidebar-header">
+          <div class="logo-container">
+            <svg viewBox="0 0 40 40" class="logo-icon">
+              <defs>
+                <linearGradient id="logoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" style="stop-color:#f59e0b" />
+                  <stop offset="100%" style="stop-color:#ef4444" />
+                </linearGradient>
+              </defs>
+              <polygon points="20,4 36,32 4,32" fill="url(#logoGrad)"/>
+              <polygon points="28,12 40,32 16,32" fill="#f97316" opacity="0.6"/>
+            </svg>
+            <div>
+              <h1 class="logo-text">ANNA</h1>
+              <span class="logo-badge">Monitor ANM</span>
+            </div>
+          </div>
+        </div>
+
+        <nav class="sidebar-nav">
+          <button class="nav-btn active" data-view="dashboard" id="nav-dashboard">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            <span>Dashboard</span>
+          </button>
+          <button class="nav-btn" data-view="titles" id="nav-titles">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span>Mis Títulos</span>
+          </button>
+          <button class="nav-btn" data-view="notifications" id="nav-notifications">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            <span>Notificaciones</span>
+            <span class="nav-badge" id="notification-count" style="display:none">0</span>
+          </button>
+          <button class="nav-btn" data-view="settings" id="nav-settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Configuración</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <button class="scan-all-btn" id="scan-all-btn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span>Escanear Todo</span>
+          </button>
+          <div class="last-scan" id="last-scan">
+            <span>Último escaneo: —</span>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Content -->
+      <main class="main-content">
+        <!-- Top Bar -->
+        <header class="topbar">
+          <button class="menu-toggle" id="menu-toggle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="topbar-title">
+            <h2 id="page-title">Dashboard</h2>
+            <span class="topbar-date" id="topbar-date"></span>
+          </div>
+          <div class="topbar-actions">
+            <button class="action-btn" id="quick-search-btn" title="Buscar título">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            </button>
+            <button class="action-btn" id="refresh-btn" title="Actualizar">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- Dashboard View -->
+        <section id="view-dashboard" class="view active">
+          <div class="stats-grid">
+            <div class="stat-card" id="stat-total">
+              <div class="stat-icon blue">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              </div>
+              <div class="stat-info">
+                <span class="stat-value" id="stat-total-value">0</span>
+                <span class="stat-label">Títulos Monitoreados</span>
+              </div>
+            </div>
+            <div class="stat-card" id="stat-alerts">
+              <div class="stat-icon red">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              </div>
+              <div class="stat-info">
+                <span class="stat-value" id="stat-alerts-value">0</span>
+                <span class="stat-label">Con Notificaciones</span>
+              </div>
+            </div>
+            <div class="stat-card" id="stat-clean">
+              <div class="stat-icon green">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+              </div>
+              <div class="stat-info">
+                <span class="stat-value" id="stat-clean-value">0</span>
+                <span class="stat-label">Sin Novedad</span>
+              </div>
+            </div>
+            <div class="stat-card" id="stat-pending">
+              <div class="stat-icon yellow">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              </div>
+              <div class="stat-info">
+                <span class="stat-value" id="stat-pending-value">0</span>
+                <span class="stat-label">Pendientes de Escaneo</span>
+              </div>
+            </div>
+            <div class="stat-card" id="stat-resolved">
+              <div class="stat-icon purple" style="background:rgba(139, 92, 246, 0.1); color:#8b5cf6;">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+              </div>
+              <div class="stat-info">
+                <span class="stat-value" id="stat-resolved-value">0%</span>
+                <span class="stat-label">Progreso Resueltos</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Quick Search -->
+          <div class="quick-search-panel" id="quick-search-panel" style="display:none; margin-bottom: 1rem;">
+            <div class="search-input-wrapper" style="flex-wrap: wrap; background: var(--surface-light); padding: 1rem; border-radius: 8px; gap: 0.5rem;">
+              <div style="display: flex; width: 100%; align-items: center; gap: 0.5rem; background: var(--surface); padding: 0.5rem 1rem; border-radius: 8px; border: 1px solid var(--border);">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input type="text" id="quick-search-input" placeholder="Buscar por placa, titular, municipio..." autocomplete="off" style="flex:1; border:none; background:transparent; color:var(--text); outline:none;" />
+                <button class="search-close" id="quick-search-close" style="background:none; border:none; color:var(--text-secondary); cursor:pointer;">✕</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="dashboard-filters-row" style="display:flex; flex-direction:column; gap:0.5rem; margin-bottom:1rem;">
+            <!-- Mineral -->
+            <div class="subtabs" style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+              <span style="font-size:0.8rem; color:var(--text-secondary); width:60px;">Mineral:</span>
+              <button class="dash-btn active" data-filter-type="mineral" data-value="">Todos</button>
+              <button class="dash-btn" data-filter-type="mineral" data-value="oro">Oro</button>
+              <button class="dash-btn" data-filter-type="mineral" data-value="esmeralda">Esmeraldas</button>
+              <button class="dash-btn" data-filter-type="mineral" data-value="otros">Otros</button>
+            </div>
+            <!-- Etapa -->
+            <div class="subtabs" style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+              <span style="font-size:0.8rem; color:var(--text-secondary); width:60px;">Etapa:</span>
+              <button class="dash-btn active" data-filter-type="etapa" data-value="">Todas</button>
+              <button class="dash-btn" data-filter-type="etapa" data-value="Exploración">Exploración</button>
+              <button class="dash-btn" data-filter-type="etapa" data-value="Construcción">Construcción</button>
+              <button class="dash-btn" data-filter-type="etapa" data-value="Explotación">Explotación</button>
+            </div>
+            <!-- Año -->
+            <div class="subtabs" style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+              <span style="font-size:0.8rem; color:var(--text-secondary); width:60px;">Año:</span>
+              <button class="dash-btn active" data-filter-type="year" data-value="">Cualquiera</button>
+              <button class="dash-btn" data-filter-type="year" data-value="2026">2026</button>
+              <button class="dash-btn" data-filter-type="year" data-value="2025">2025</button>
+              <button class="dash-btn" data-filter-type="year" data-value="2024">2024</button>
+              <button class="dash-btn" data-filter-type="year" data-value="2023">2023</button>
+            </div>
+          </div>
+
+          <!-- Results Grid -->
+          <div class="section-header" style="flex-wrap: wrap; gap: 1rem; align-items: center;">
+            <h3>Estado de Títulos</h3>
+            <div class="filter-pills" style="margin-left: auto;">
+              <button class="pill active" data-filter="all">Todos</button>
+              <button class="pill" data-filter="alerts">⚠️ Con alertas</button>
+              <button class="pill" data-filter="clean">✅ Sin novedad</button>
+              <button class="pill" data-filter="pending">⏳ Pendientes</button>
+              <button class="pill" data-filter="resolved">☑️ Resueltos</button>
+            </div>
+          </div>
+          <div class="titles-grid" id="titles-grid">
+            <!-- Dynamically populated -->
+          </div>
+        </section>
+
+        <!-- Titles Management View -->
+        <section id="view-titles" class="view">
+          <div class="view-header">
+            <h3>Gestión de Títulos Mineros</h3>
+            <p class="view-description">Agrega o elimina los títulos (placas) que deseas monitorear.</p>
+          </div>
+          <div class="titles-manager">
+            <div class="add-title-form">
+              <input type="text" id="add-title-input" placeholder="Ej: FAF-143, GE3-11571X" />
+              <button class="btn-primary" id="add-title-btn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                Agregar
+              </button>
+              <input type="file" id="bulk-import-file" accept=".txt,.csv,.json" style="display: none;" />
+              <button class="btn-secondary" id="bulk-import-btn" title="Importar masivamente desde JSON, CSV o TXT">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                Importar
+              </button>
+              <button class="btn-secondary" id="bulk-export-btn" title="Descargar Títulos">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                Exportar
+              </button>
+            </div>
+            <div class="tabs" style="display:flex; gap:1rem; margin-bottom:1rem; border-bottom:1px solid var(--border); padding-bottom:0.5rem;">
+              <button class="tab-btn active" data-tab="titulos" style="background:none; border:none; color:var(--text); font-weight:600; cursor:pointer; padding:0.5rem 1rem; border-bottom:2px solid var(--accent-blue);">
+                Títulos <span id="count-titulos" style="font-size:0.75rem; background:rgba(255,255,255,0.1); padding:0.15rem 0.5rem; border-radius:10px; margin-left:0.3rem;">0</span>
+              </button>
+              <button class="tab-btn" data-tab="aplicaciones" style="background:none; border:none; color:var(--text-secondary); cursor:pointer; padding:0.5rem 1rem;">
+                Aplicaciones <span id="count-aplicaciones" style="font-size:0.75rem; background:rgba(255,255,255,0.1); padding:0.15rem 0.5rem; border-radius:10px; margin-left:0.3rem;">0</span>
+              </button>
+            </div>
+            <div class="subtabs" style="display:flex; gap:0.5rem; margin-bottom:1.5rem; flex-wrap:wrap;">
+              <button class="subtab-btn active" data-mineral="todos" style="padding:0.4rem 1rem; border-radius:20px; border:1px solid var(--border); background:var(--accent-blue); color:white; cursor:pointer; font-size:0.85rem; display:flex; align-items:center; gap:0.4rem;">Todos <span id="count-todos" style="font-size:0.7rem; background:rgba(255,255,255,0.2); padding:0.1rem 0.4rem; border-radius:10px;">0</span></button>
+              <button class="subtab-btn" data-mineral="oro" style="padding:0.4rem 1rem; border-radius:20px; border:1px solid #fbbf24; background:transparent; color:#fbbf24; cursor:pointer; font-size:0.85rem; display:flex; align-items:center; gap:0.4rem;">Oro <span id="count-oro" style="font-size:0.7rem; background:rgba(251,191,36,0.1); padding:0.1rem 0.4rem; border-radius:10px;">0</span></button>
+              <button class="subtab-btn" data-mineral="esmeralda" style="padding:0.4rem 1rem; border-radius:20px; border:1px solid #10b981; background:transparent; color:#10b981; cursor:pointer; font-size:0.85rem; display:flex; align-items:center; gap:0.4rem;">Esmeraldas <span id="count-esm" style="font-size:0.7rem; background:rgba(16,185,129,0.1); padding:0.1rem 0.4rem; border-radius:10px;">0</span></button>
+              <button class="subtab-btn" data-mineral="otros" style="padding:0.4rem 1rem; border-radius:20px; border:1px solid var(--border); background:transparent; color:var(--text); cursor:pointer; font-size:0.85rem; display:flex; align-items:center; gap:0.4rem;">Otros <span id="count-otr" style="font-size:0.7rem; background:rgba(255,255,255,0.1); padding:0.1rem 0.4rem; border-radius:10px;">0</span></button>
+            </div>
+            <div class="titles-list" id="titles-list">
+              <!-- Dynamically populated -->
+            </div>
+          </div>
+        </section>
+
+        <!-- Notifications View -->
+        <section id="view-notifications" class="view">
+          <div class="view-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem;">
+            <div>
+              <h3>Notificaciones Encontradas</h3>
+              <p class="view-description">Detalle de todas las notificaciones detectadas en tus títulos mineros.</p>
+            </div>
+            <select id="filter-notif-year" style="padding: 0.5rem; border-radius: 4px; border: 1px solid var(--border); background: var(--surface); color: var(--text); outline: none;">
+              <option value="">Todos los años</option>
+              <option value="2026">2026</option>
+              <option value="2025">2025</option>
+              <option value="2024">2024</option>
+              <option value="2023">2023</option>
+            </select>
+          </div>
+          <div class="notifications-list" id="notifications-list">
+            <div class="empty-state">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="empty-icon"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              <p>No hay notificaciones aún. Escanea tus títulos para ver resultados.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Settings View -->
+        <section id="view-settings" class="view">
+          <div class="view-header">
+            <h3>Configuración</h3>
+            <p class="view-description">Ajusta el comportamiento del monitor.</p>
+          </div>
+          <div class="settings-grid">
+            <div class="setting-card">
+              <h4>🔗 Enlaces Rápidos</h4>
+              <div class="setting-links">
+                <a href="https://www.anm.gov.co/notificaciones-por-avisos" target="_blank" class="setting-link">
+                  <span>📋 Notificaciones ANM</span>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                </a>
+                <a href="https://annamineria.anm.gov.co/sigm/" target="_blank" class="setting-link">
+                  <span>🏔️ AnnA Minería</span>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                </a>
+                <a href="https://www.datos.gov.co" target="_blank" class="setting-link">
+                  <span>📊 Datos Abiertos Colombia</span>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                </a>
+              </div>
+            </div>
+            <div class="setting-card">
+              <h4>🧹 Mantenimiento</h4>
+              <button class="btn-secondary" id="clear-cache-btn">Limpiar Caché</button>
+              <button class="btn-secondary" id="clear-results-btn">Limpiar Resultados</button>
+            </div>
+            <div class="setting-card">
+              <h4>ℹ️ Acerca de</h4>
+              <p class="setting-about">ANNA Monitor v1.0 — Herramienta para monitorear las notificaciones por avisos publicadas por la Agencia Nacional de Minería (ANM) para tus títulos mineros. Esta herramienta hace web scraping de la página oficial de la ANM.</p>
+              <p class="setting-disclaimer">⚠️ Esta herramienta es de uso personal y no reemplaza la consulta oficial en la página de la ANM. Siempre verifica la información directamente en <a href="https://www.anm.gov.co" target="_blank">www.anm.gov.co</a></p>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Detail Modal -->
+    <div class="modal-overlay" id="detail-modal" style="display:none">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h3 id="modal-title">Detalle del Título</h3>
+          <button class="modal-close" id="modal-close">✕</button>
+        </div>
+        <div class="modal-body" id="modal-body">
+          <!-- Dynamically populated -->
+        </div>
+      </div>
+    </div>
+
+    <!-- Progress Overlay -->
+    <div class="progress-overlay" id="progress-overlay" style="display:none">
+      <div class="progress-card">
+        <div class="progress-spinner"></div>
+        <h3 id="progress-title">Escaneando títulos...</h3>
+        <p id="progress-detail">Procesando 0 de 0</p>
+        <div class="progress-bar-container">
+          <div class="progress-bar-fill" id="progress-bar"></div>
+        </div>
+        <button class="btn-secondary" id="progress-cancel" style="margin-top:1rem">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
