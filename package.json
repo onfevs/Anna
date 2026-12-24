@@ -12,6 +12,7 @@
     "server": "node start.js",
     "start": "node start.js",
     "build": "vite build",
+    "test": "node --test",
     "preview": "vite preview"
   },
   "devDependencies": {

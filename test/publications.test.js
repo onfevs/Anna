@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { plateInText, parseNotificationsTable } from '../lib/anm.js';
+import { matchPlates, safeDocumentUrl, getPublicationPage, clearPublicationCache } from '../lib/publications.js';
+
+test('LI9-10591 coincide como placa completa, sin confundir prefijos', () => {
+  const plates = 'JJA-16402X, OG2-083617, LI9-10591, B7560005';
+  assert.equal(plateInText(plates, 'LI9-10591'), true);
+  assert.equal(plateInText(plates, 'LI9-1059'), false);
+  assert.deepEqual(matchPlates(plates, ['LI9-10591', 'LI9-1059', 'B7560005']), ['LI9-10591', 'B7560005']);
+});
+
+test('solo admite enlaces oficiales HTTPS', () => {
+  assert.equal(safeDocumentUrl('https://evil.example/file.pdf'), '');
+  assert.equal(safeDocumentUrl('http://www.anm.gov.co/file.pdf'), '');
+  assert.equal(safeDocumentUrl('https://saportalanm.blob.core.windows.net/private/file.pdf'), '');
+  assert.ok(safeDocumentUrl('https://saportalanm.blob.core.windows.net/public-files/estado.pdf'));
+});
+
+function table(dates, next) {
+  const headers = ['Fecha de publicación', 'Placa título minero', 'Tipo notificación', 'Número', 'Punto atención regional', 'Documento'];
+  return `<table><thead><tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>
+    ${dates.map((date, i) => `<tr><td>${date}</td><td>LI9-10591</td><td>Estado</td><td>PARME-087-${i}</td><td>Medellín</td><td><a href="https://www.anm.gov.co/test.pdf">PDF</a></td></tr>`).join('')}
+    </tbody></table>${next ? '<a rel="next" href="?page=1">Siguiente</a>' : ''}`;
+}
+
+test('busca el mes de publicación y pagina sin usar el mes de liberación', async () => {
+  const originalFetch = globalThis.fetch;
+  const dates = [
+    ['2026-12-24', '2026-10-01'],
+    ['2026-06-30', '2026-06-29'],
+    ['2026-06-01', '2026-05-31'],
+    ['2026-01-30']
+  ];
+  try {
+    clearPublicationCache();
+    globalThis.fetch = async (input) => {
+      const url = new URL(input);
+      assert.equal(url.searchParams.has('field_mes_liberacion_de_area_value'), false);
+      const page = Number(url.searchParams.get('page') || 0);
+      return new Response(table(dates[page] || [], page < dates.length - 1));
+    };
+    const first = await getPublicationPage(2026, 6, 0);
+    assert.deepEqual(first.rows.map(r => r.date), dates[1]);
+    assert.equal(first.hasNext, true);
+    const second = await getPublicationPage(2026, 6, 1);
+    assert.deepEqual(second.rows.map(r => r.date), ['2026-06-01']);
+    assert.equal(second.hasNext, false);
+    assert.equal(parseNotificationsTable(table(['2026-12-24'], false)).rows[0]['Placa título minero'], 'LI9-10591');
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearPublicationCache();
+  }
+});

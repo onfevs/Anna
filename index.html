@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>ANNA — Monitor de Títulos Mineros ANM</title>
+  <title>ANNA — Gestor de Notificaciones | Agencia Nacional de Minería</title>
   <meta name="description" content="Monitorea automáticamente las notificaciones por avisos de tus títulos mineros en la Agencia Nacional de Minería (ANM) de Colombia." />
   <meta name="theme-color" content="#0a0e1a" />
   <meta name="application-name" content="ANNA" />
@@ -39,7 +39,7 @@
           </svg>
         </div>
         <h1 class="bg-linear-to-br from-amber-400 via-orange-500 to-red-500 bg-clip-text text-4xl font-black tracking-[0.25em] text-transparent">ANNA</h1>
-        <p class="mt-1 mb-8 text-[11px] font-medium uppercase tracking-[0.2em] text-slate-500">Monitor de Títulos Mineros</p>
+        <p class="mt-1 mb-8 text-[11px] font-medium uppercase tracking-[0.2em] text-slate-500">Gestor de Notificaciones · Agencia Nacional de Minería</p>
         <div class="mx-auto mb-4 h-[3px] w-48 overflow-hidden rounded-full bg-white/5">
           <div class="loading-bar-fill"></div>
         </div>
@@ -69,7 +69,8 @@
             </svg>
             <div class="min-w-0">
               <h1 class="bg-linear-to-br from-amber-400 to-red-500 bg-clip-text text-xl font-black leading-none tracking-[0.2em] text-transparent">ANNA</h1>
-              <span class="mt-1 block text-[10px] font-medium uppercase tracking-[0.15em] text-slate-500">Monitor ANM</span>
+              <span class="mt-1 block text-[10px] font-medium uppercase tracking-[0.15em] text-slate-500">Gestor de Notificaciones</span>
+              <span class="mt-0.5 block text-[10px] text-slate-400">Agencia Nacional de Minería</span>
             </div>
           </div>
           <button id="sidebar-close" class="action-btn h-11 w-11 md:hidden" type="button" aria-label="Cerrar menú">
@@ -90,6 +91,10 @@
             <span data-icon="bell" aria-hidden="true"></span>
             <span>Notificaciones</span>
             <span class="nav-badge hidden" id="notification-count">0</span>
+          </button>
+          <button class="nav-btn" data-view="publications" type="button">
+            <span data-icon="layers" aria-hidden="true"></span>
+            <span>Publicaciones ANM</span>
           </button>
           <button class="nav-btn" data-view="settings" id="nav-settings" type="button">
             <span data-icon="settings" aria-hidden="true"></span>
@@ -353,6 +358,14 @@
 
         <!-- Notifications View -->
         <section id="view-notifications" class="view">
+          <div id="notification-scan-warning" class="mb-4 hidden rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 text-sm text-amber-200" role="status">
+            <p id="notification-scan-warning-text"></p>
+            <button id="notification-scan-warning-open" class="text-link-btn mt-2" type="button">Revisar títulos</button>
+          </div>
+          <button class="btn-secondary mb-4" data-open-publications type="button">
+            <span data-icon="layers" class="h-4 w-4" aria-hidden="true"></span>
+            Ver todas las publicaciones ANM
+          </button>
           <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div class="min-w-0">
               <h3 class="text-xl font-bold tracking-tight text-slate-50">Notificaciones Encontradas</h3>
@@ -428,11 +441,36 @@
           </div>
         </section>
 
+        <section id="view-publications" class="view">
+          <div class="publication-intro">
+            <p class="publication-eyebrow">Fuente oficial · ANM</p>
+            <h3>Publicaciones ANM</h3>
+            <p>Consulta Estados, avisos, edictos y demás publicaciones, incluidas las que no coinciden con tus títulos.</p>
+          </div>
+          <form id="publications-period" class="publication-controls">
+            <label>Año <select id="publications-year" class="field-input" required></select></label>
+            <label>Mes <select id="publications-month" class="field-input" required></select></label>
+            <button class="btn-primary" type="submit"><span data-icon="search" class="h-4 w-4" aria-hidden="true"></span> Consultar</button>
+          </form>
+          <div class="publication-toolbar">
+            <input id="publications-search" class="field-input" type="search" placeholder="Buscar placa, número, regional o tipo" aria-label="Buscar en esta página" />
+            <button id="publications-refresh" class="btn-secondary" type="button"><span data-icon="refresh-cw" class="h-4 w-4" aria-hidden="true"></span> Actualizar</button>
+          </div>
+          <p id="publications-status" class="publication-status" role="status" aria-live="polite"></p>
+          <div id="publications-list" class="publication-list"></div>
+          <div class="publication-pagination">
+            <button id="publications-prev" class="btn-secondary" type="button">Anterior</button>
+            <span id="publications-page"></span>
+            <button id="publications-next" class="btn-secondary" type="button">Siguiente</button>
+          </div>
+          <p class="publication-note">La coincidencia se contrasta con tus títulos cargados y el texto disponible en los PDF. Si un documento no se puede leer por completo, se indica «Sin verificar». Revisa siempre el documento oficial.</p>
+        </section>
+
         <!-- Settings View -->
         <section id="view-settings" class="view">
           <div class="mb-5">
             <h3 class="text-xl font-bold tracking-tight text-slate-50">Configuración</h3>
-            <p class="mt-1 text-sm text-slate-400">Ajusta el comportamiento del monitor.</p>
+            <p class="mt-1 text-sm text-slate-400">Ajusta el comportamiento del gestor de notificaciones.</p>
           </div>
           <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             <div class="flex flex-col rounded-2xl border border-brand/20 bg-night-600/80 p-4 sm:p-5">
@@ -535,7 +573,7 @@
         <footer class="app-footer border-t border-line px-4 pt-5 text-xs text-slate-500 sm:px-6 lg:px-8" aria-label="Pie de página">
           <div class="mx-auto flex max-w-6xl flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
             <div class="space-y-1.5">
-              <p class="text-sm font-semibold tracking-wide text-slate-200">ANNA — Monitor de Títulos Mineros ANM</p>
+              <p class="text-sm font-semibold tracking-wide text-slate-200">ANNA — Gestor de Notificaciones · Agencia Nacional de Minería</p>
               <p>© <span id="footer-year">2026</span> Jorge Vallejo. Todos los derechos reservados.</p>
               <p><a class="footer-link" href="/privacidad.html">Privacidad</a> · <a class="footer-link" href="/cookies.html">Cookies</a> · <a class="footer-link" href="/terminos.html">Términos</a></p>
               <p class="text-[11px] leading-relaxed text-slate-600">Herramienta de uso personal para monitoreo de notificaciones; no reemplaza la consulta oficial en la Agencia Nacional de Minería.</p>

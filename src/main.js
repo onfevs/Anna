@@ -14,6 +14,7 @@ import {
   showAppNotification
 } from './pwa.js';
 import { icon, hydrateIcons } from './icons.js';
+import { initPublications } from './publications.js';
 
 const API_BASE = '/api';
 const ANM_NOTIFICATIONS_URL = 'https://www.anm.gov.co/notificaciones-por-avisos';
@@ -53,6 +54,7 @@ const state = {
   modalTab: 'summary',
   confirmResolver: null
 };
+let publicationsController;
 
 // Se hidrata la iconografía SVG y se inicializa la PWA antes de que el
 // navegador dispare beforeinstallprompt.
@@ -505,7 +507,7 @@ async function saveTitles(titles) {
 async function scrapeTitle(placa) {
   try {
     // Cache buster to ensure fresh data
-    const res = await fetch(`${API_BASE}/scrape/${encodeURIComponent(placa)}?_t=${Date.now()}`);
+    const res = await fetch(`${API_BASE}/scrape/${encodeURIComponent(placa)}?fresh=1&_t=${Date.now()}`);
     if (!res.ok) {
       throw new Error(`Backend off line o error del servidor (${res.status})`);
     }
@@ -543,6 +545,14 @@ async function scrapeTitle(placa) {
     data.scrapedAt = new Date().toISOString();
 
     const oldNotifs = existing.notifications || [];
+    // Une los resultados anteriores si la consulta falló o quedó incompleta.
+    // Una respuesta parcial nunca debe borrar alertas ya conocidas.
+    const received = Array.isArray(data.notifications) ? data.notifications : [];
+    const receivedIds = new Set(received.map((n) => getNotificationId({ ...n, placa })));
+    const retained = oldNotifs.filter((n) => !receivedIds.has(getNotificationId({ ...n, placa })))
+      .map((n) => ({ ...n, retainedFromHistory: true }));
+    data.notifications = [...received, ...retained];
+    data.hasNotifications = data.notifications.length > 0;
     const oldIds = new Set(oldNotifs.map((n) => getNotificationId({ ...n, placa })));
 
     if (data.notifications) {
@@ -721,7 +731,7 @@ async function scrapeAll() {
       renderTitlesGrid();
 
       const data = await scrapeTitle(title);
-      if (data?.error) errors++;
+      if (data?.error || data?.scanComplete === false) errors++;
       completed++;
       state.scanProgress.current = completed;
       state.scanningTitles.delete(title);
@@ -1559,6 +1569,11 @@ function renderTitleCard(placa, result) {
           bodyContent = `<span class="inline-flex items-center gap-1.5 font-medium text-emerald-300">${icon('circle-check', 'h-3.5 w-3.5')} Sin notificaciones pendientes</span>`;
         }
       }
+      if (result.scanComplete === false) {
+        statusClass = 'status-error';
+        statusText = 'Revisión incompleta';
+        bodyContent += `<p class="mt-2 text-amber-300">El escaneo quedó incompleto. Reintenta la consulta. ${escapeHtml((result.scanWarnings || []).join(' '))}</p>`;
+      }
     }
   }
 
@@ -2285,6 +2300,7 @@ function buildNotificationCard(notif, { modal = false, hidePlaca = false, showDe
           ${hidePlaca ? '' : `<span class="notification-placa">${placaSafe}</span>`}
           ${year ? `<span class="badge badge-brand">${escapeHtml(year)}</span>` : ''}
           ${typeBadge}
+          ${notif.retainedFromHistory ? '<span class="badge badge-neutral">Del historial</span>' : ''}
           ${isNew ? `<span class="badge badge-new">NUEVA${notif.firstSeenAt ? ` (${escapeHtml(timeAgo(notif.firstSeenAt))})` : ''}</span>` : ''}
           ${isResolved ? `<span class="badge badge-success">${icon('circle-check', 'h-3 w-3')} Resuelta</span>` : ''}
         </div>
@@ -2359,6 +2375,15 @@ function bindNotificationListActions(list) {
 function renderNotifications() {
   const list = document.getElementById('notifications-list');
   if (!list) return;
+
+  const incomplete = state.titles.filter((title) => {
+    const result = state.results.get(title);
+    return result?.error || result?.scanComplete === false;
+  }).length;
+  const warning = document.getElementById('notification-scan-warning');
+  const warningText = document.getElementById('notification-scan-warning-text');
+  warning?.classList.toggle('hidden', incomplete === 0);
+  if (warningText) warningText.textContent = `${incomplete} título(s) tienen una revisión incompleta. Puede haber publicaciones pendientes de verificar.`;
 
   const view = getNotificationsView();
   syncNotifFilterUi(view, view.filtered.length);
@@ -2599,7 +2624,7 @@ function buildReportHtml(notifications, { totalInYear, filtersLabel }) {
     <div><strong>${massItems.length}</strong><span>Autos masivos</span></div>
   </div>
   ${rows}
-  <p class="foot">ANNA — Monitor de Títulos Mineros ANM. Este reporte es una ayuda de lectura y no reemplaza la consulta oficial en la Agencia Nacional de Minería ni la asesoría jurídica.</p>
+  <p class="foot">ANNA — Gestor de Notificaciones | Agencia Nacional de Minería. Este reporte es una ayuda de lectura y no reemplaza la consulta oficial en la Agencia Nacional de Minería ni la asesoría jurídica.</p>
 </body>
 </html>`;
 }
@@ -3314,7 +3339,7 @@ function toggleSidebar() {
 }
 
 function switchView(viewName) {
-  const validViews = ['dashboard', 'titles', 'notifications', 'settings'];
+  const validViews = ['dashboard', 'titles', 'notifications', 'publications', 'settings'];
   const view = validViews.includes(viewName) ? viewName : 'dashboard';
   state.currentView = view;
 
@@ -3330,6 +3355,7 @@ function switchView(viewName) {
     dashboard: 'Dashboard',
     titles: 'Mis Títulos',
     notifications: 'Notificaciones',
+    publications: 'Publicaciones ANM',
     settings: 'Configuración'
   };
   const pageTitle = document.getElementById('page-title');
@@ -3337,6 +3363,8 @@ function switchView(viewName) {
 
   if (view === 'titles') renderTitlesList();
   if (view === 'notifications') renderNotifications();
+  if (view === 'publications') publicationsController?.open();
+  else publicationsController?.close();
   if (view === 'settings') {
     renderScanHistory();
     renderNotificationSettings();
@@ -3519,6 +3547,9 @@ function bindPullToRefresh() {
 // ═══════════════════════════════════════
 
 async function init() {
+  publicationsController = initPublications({ getTitles: () => state.titles, escapeHtml, icon });
+  document.querySelector('[data-open-publications]')?.addEventListener('click', () => switchView('publications'));
+  document.getElementById('notification-scan-warning-open')?.addEventListener('click', () => switchView('titles'));
   bindEvents();
   bindPullToRefresh();
   hydrateIcons();
@@ -3584,7 +3615,7 @@ async function init() {
 
   try {
     const viewParam = new URLSearchParams(window.location.search).get('view');
-    if (['dashboard', 'titles', 'notifications', 'settings'].includes(viewParam)) {
+    if (['dashboard', 'titles', 'notifications', 'publications', 'settings'].includes(viewParam)) {
       switchView(viewParam);
     }
   } catch {

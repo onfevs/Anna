@@ -1,8 +1,13 @@
 /* ANNA - Service Worker (app shell + runtime cache) */
-const CACHE_NAME = 'anna-shell-v5';
+const CACHE_NAME = 'anna-shell-v6';
 const APP_SHELL = [
   '/manifest.webmanifest',
   '/favicon-v3.svg',
+  '/fonts/hind-madurai-400.woff2',
+  '/fonts/hind-madurai-600.woff2',
+  '/fonts/hind-madurai-700.woff2',
+  '/fonts/montserrat.woff2',
+  '/fonts/lora.woff2',
   '/icons/anna-icon-192-v3.png',
   '/icons/anna-icon-512-v3.png',
   '/icons/anna-maskable-512-v3.png',

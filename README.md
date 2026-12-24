@@ -1,6 +1,12 @@
-# ANNA — Monitor de Títulos Mineros ANM
+# ANNA — Gestor de Notificaciones · Agencia Nacional de Minería
 
 Frontend Vite + backend Express que consulta las notificaciones por avisos de la ANM por HTTP directo (sin Chromium) y extrae enlaces/metadatos de los PDFs con `unpdf`.
+
+## Publicaciones y continuidad
+
+La sección **Publicaciones ANM** permite consultar todas las filas disponibles por año y mes de publicación, navegar sus páginas y comparar las placas con los títulos cargados. La búsqueda filtra la página visible. Los documentos ilegibles o revisiones limitadas se indican como **Sin verificar**. La aplicación conserva las alertas previas cuando una consulta posterior no las devuelve.
+
+Consulta [las instrucciones para agentes](AGENTS.md) y [el estado de continuidad](docs/CONTINUIDAD.md) para conocer la arquitectura, el caso de regresión LI9-10591 y los límites de cobertura.
 
 ## Desarrollo local
 
@@ -8,6 +14,7 @@ Requiere Node.js 24+.
 
 ```bash
 npm install
+npm test
 npm run dev:all      # Vite en :5173 + backend en :3001
 # o
 npm run build && npm start   # backend sirve dist/ en :3001 (incluye PWA)
@@ -96,6 +103,9 @@ La imagen multi-stage usa `node:24-alpine`, instala solo dependencias de producc
 - `GET /api/titles`
 - `POST /api/titles` `{ "titles": [...] }`
 - `GET /api/scrape/:placa`
+- `GET /api/scrape/:placa?fresh=1` evita la caché del resultado por placa
+- `GET /api/publications?year=2026&month=12&page=0`
+- `POST /api/publications/check` compara la fila indicada con las placas enviadas
 - `GET /api/scrape-all`
 - `POST /api/clear-cache`
 

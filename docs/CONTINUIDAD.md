@@ -1,0 +1,39 @@
+# Continuidad de ANNA
+
+## Estado al 24 de diciembre de 2026
+
+Se añadió **Publicaciones ANM** al menú y a la vista de notificaciones. Permite elegir año y mes de publicación, navegar por páginas, buscar dentro de la página y ver fecha, tipo, número, regional, placas, coincidencias con los títulos cargados y enlace al documento oficial.
+
+La ANM filtra su campo de mes por liberación de área. Por eso el explorador localiza el mes usando las fechas de publicación de sus páginas ordenadas. La búsqueda binaria reduce las consultas iniciales. Si cambia el orden o el formato de la fuente, hay que revisar `firstMonthPage` en `lib/publications.js`.
+
+Se verificó contra la ANM el caso `LI9-10591` del 24/12/2026 en **Estado PARME-087**, Medellín. La consulta por placa y el listado general lo recuperaron. El enlace oficial es [Estado 087](https://saportalanm.blob.core.windows.net/public-files/file_notificaciones_por_avisos_tablas/ESTADO%20No.%20087.pdf).
+
+El escaneo por placa contrasta también las cinco páginas más recientes del listado general, busca autos en Estados de las regionales y del listado general, y conserva notificaciones previamente guardadas cuando una consulta posterior no las devuelve. El botón de escaneo solicita una consulta fresca. Las alertas recuperadas del historial se identifican en la interfaz.
+
+## Cobertura y límites
+
+- No se puede garantizar ausencia de omisiones. La ANM puede cambiar el formato, rechazar consultas o publicar PDF escaneados sin texto. ANNA no realiza OCR.
+- El escaneo por placa tiene límites configurables de páginas, Estados por ámbito y páginas de PDF. La búsqueda de autos considera enlaces identificables por nombre, texto próximo o placa en la URL. Si alcanza un límite o falla una lectura, muestra una revisión incompleta y conserva los resultados previos.
+- El período predeterminado de autos comienza el 1 de enero de `MIN_YEAR`. Los límites efectivos se controlan con `MASS_AUTO_LOOKBACK_DAYS`, `MASS_AUTO_MAX_ESTADO_PDFS`, `MASS_AUTO_REGIONAL_PAGES`, `MAX_MASS_PDF_PAGES` y `MAX_TABLE_PDF_PAGES`. Aumentarlos eleva el tiempo y consumo de memoria. Vercel tiene límite de duración por función.
+- El explorador compara la tabla y el texto de los PDF oficiales. Revisa hasta 25 autos vinculados por documento y marca «Sin verificar» si hay errores, páginas sin texto o límites. La coincidencia positiva se conserva aunque el resto quede incompleto.
+- La búsqueda de la interfaz filtra únicamente la página visible. El botón siguiente recorre el mes. El listado se ordena según la fuente oficial.
+- Para cobertura histórica exhaustiva o grandes volúmenes, queda pendiente diseñar un índice persistente con tareas en segundo plano y OCR. Revisar manualmente la fuente oficial cuando el resultado indique revisión incompleta.
+
+## Arquitectura y datos
+
+- `GET /api/publications?year=2026&month=12&page=0` devuelve la página del mes. `refresh=1` invalida la caché del explorador.
+- `POST /api/publications/check` recibe año, mes, página, índice de fila y títulos. El servidor obtiene la URL del listado oficial y valida el dominio antes de leerla.
+- `GET /api/scrape/:placa?fresh=1` evita la caché del resultado por placa. Las cachés de documentos y del listado reciente siguen teniendo sus propios TTL.
+- El navegador guarda resultados y preferencias en `localStorage`. En Vercel el almacenamiento del servidor en `/tmp` es efímero. En Docker puede usarse un volumen. No hay inicio de sesión ni base de datos configurada.
+- Las fuentes Montserrat para títulos, Hind Madurai para interfaz y Lora para fechas se alojan en `public/fonts/` junto con sus licencias OFL. La paleta se inspira en [Coolors](https://coolors.co/palette/866ec7-866ec7-8f71ff-82acff-b7fbff), [Huemint](https://huemint.com/website-2/) y [Fontjoy](https://fontjoy.com/). Por petición del usuario se conserva el icono original con sus colores y los iconos PWA v3.
+
+## Verificación realizada
+
+- `npm test` comprueba coincidencias completas, enlaces oficiales, paginación por fecha y recuperación de PARME-087 desde el listado general con una fuente simulada.
+- `npm run build` compila la aplicación.
+- Se consultaron en vivo diciembre, junio y enero de 2026, y se comprobó PARME-087 con `LI9-10591` y una placa sin coincidencia.
+- Se abrió la interfaz local y se comprobó que buscar LI9-10591 muestra la tarjeta correcta. La placa no figuraba entre los títulos de esa sesión de prueba, por lo que su indicador de coincidencia dependía de la lista cargada.
+
+## Próximo agente
+
+Revisa `git status` antes de editar. Ejecuta las pruebas y conserva los cambios sin publicar hasta recibir autorización. Si el usuario informa otra omisión, contrasta la fila de la fuente oficial, los filtros activos, el resultado de `/api/scrape/:placa?fresh=1` y las advertencias de cobertura. El flujo de GitHub incrementa la versión patch después de cada push a `main`.
