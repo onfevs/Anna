@@ -17,6 +17,7 @@ Antes de trabajar, lee [docs/CONTINUIDAD.md](docs/CONTINUIDAD.md), revisa `git s
 - Las pruebas automatizadas no dependen de la disponibilidad de la ANM. Cuando cambie el lector, contrasta además el caso de regresión con la fuente oficial si hay acceso a internet.
 - La búsqueda habitual usa texto de PDF y referencias públicas verificadas en `lib/verified-publications.js`. Las placas cargadas de los titulares vigilados reciben una revisión adicional limitada de páginas escaneadas. La revisión histórica completa se solicita desde el panel.
 - El caso Estado Cali 114 del 24/12/2026 contiene FAF-143, FAF-144, FAF-14C y GE3-11572X en páginas escaneadas. Verifica también estos casos al modificar el lector.
+- Conserva las unidades y el origen de cada plazo. La notificación por estado se surte el día de publicación según la ANM. Los meses se cuentan de fecha a fecha y las suspensiones requieren verificación.
 - Los títulos archivados conservan su historial en el navegador y quedan fuera del escaneo general. Se restauran desde Mis Títulos.
 - El seguimiento de titulares consulta las capas públicas de títulos y solicitudes de la ANM en `lib/holders.js`. Nunca agrega placas automáticamente. Conserva la revisión agrupada y los avisos de cobertura parcial. IL3-16201 está en la página 6 del Estado Cali 114.
 - La interfaz usa fuentes locales con licencia OFL y debe funcionar sin solicitudes a servicios de tipografía.

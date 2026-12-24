@@ -1,5 +1,13 @@
 # Continuidad de ANNA
 
+## Plazos y notificaciones por estado
+
+El análisis utiliza la disposición del documento y evita buscar fechas en otros campos de la notificación. Los meses se cuentan de fecha a fecha. Las referencias de vencimiento consideran fines de semana y festivos nacionales de Colombia. Las suspensiones particulares y el horario de radicación deben confirmarse con la ANM. Los días sin clase explícita no generan una fecha automática.
+
+La [ANM](https://www.anm.gov.co/index.php/notificaciones-anm) indica que la notificación por estado se surte el día de publicación. Los artículos 59 y 62 de la [Ley 4 de 1913](https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php?i=8426) orientan el cálculo de meses y la extensión al siguiente día hábil. El calendario nacional se basa en la Ley 51 de 1983.
+
+Para FAF-143, Estado 114 de Cali del 24/12/2026, el usuario aportó el numeral 2.1 del auto sobre celdas parcialmente ocupadas. Se conserva como detalle aportado, con su procedencia visible. El PDF público del Estado confirma la placa en la página 4. La referencia de un mes es el 24/01/2027 y el siguiente día hábil ordinario es el 25/01/2027. La fecha efectiva y las suspensiones requieren verificar el expediente. El lector anterior fabricaba resúmenes al detectar la palabra celdas y convertía meses en 30 días. Los resúmenes antiguos de ese formato quedan pendientes de verificar mediante un nuevo escaneo.
+
 ## Cierre de tareas
 
 El usuario solicita que cada tarea terminada incluya pruebas, commit descriptivo y push a GitHub. Revisa los archivos antes de preparar el commit y sincroniza `main` con el remoto. GitHub Actions incrementa la versión patch después del push.

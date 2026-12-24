@@ -20,6 +20,8 @@ import { scanHolderPublications } from './holder-monitor.js';
 import { identifyHolder, matchLoadedHolders } from './holder-identity.js';
 import { parseOrderedTitleList } from './title-import.js';
 import { APP_VERSION } from '../lib/version.js';
+import { verifiedNotifications } from '../lib/verified-publications.js';
+import { analyzeDisposition, dispositionText, termLabel, estimateDeadline } from '../lib/notification-analysis.js';
 
 document.querySelectorAll('[data-app-version]').forEach((element) => {
   element.textContent = `v${APP_VERSION}`;
@@ -2503,204 +2505,77 @@ async function removeTitle(placa) {
 // ═══════════════════════════════════════
 
 function generateSummary(notif) {
-  const fullContent = (notif.content || JSON.stringify(notif)).toLowerCase();
-  const resuelveProp = notif['Resumen (Resuelve)'] ? String(notif['Resumen (Resuelve)']).toLowerCase() : '';
-
-  // 1. Extraer el bloque accionable (RESUELVE / DISPONE / RECOMENDACIONES)
-  let actionableText = resuelveProp;
-  let source = 'RESUELVE EXTRAÍDO';
-
-  if (!actionableText) {
-    const matchRecom = fullContent.match(/recomendaciones y otras disposiciones(?:[^a-zA-Z0-9]*)(.{10,500})/i);
-    const matchDisp = fullContent.match(/(?:dispone|disposiciones|resuelve)(?:[^a-zA-Z0-9]*)(.{10,500})/i);
-
-    if (matchRecom) {
-      actionableText = matchRecom[1];
-      source = 'RECOMENDACIONES Y OTRAS DISPOSICIONES';
-    } else if (matchDisp) {
-      actionableText = matchDisp[1];
-      source = 'DISPOSICIONES';
-    } else {
-      actionableText = fullContent;
-      source = 'CONTENIDO COMPLETO';
-    }
-  } else {
-    actionableText = String(notif['Resumen (Resuelve)']);
-  }
-
-  let alertType = 'warning';
+  const title = notif.placa || notif['Placa título minero'] || '';
+  const verified = verifiedNotifications(title, 0).find((n) => n.Documento_url === notif.Documento_url);
+  const reported = verified?.['Detalle informado'] || notif['Detalle informado'] || '';
+  const raw = reported || String(notif['Resumen (Resuelve)'] || '').trim();
+  const extracted = raw || dispositionText(notif.content || '');
+  const placeholder = /^(?:placa (?:verificada|localizada)|sin (?:texto|datos))/i.test(extracted);
+  // El lector anterior generaba este texto al encontrar palabras sobre celdas.
+  const legacyGenerated = /:\s*REQUERIR a los titulares mineros relacionados para que manifiesten su interés de adicionar o devolver las porciones de celdas parcialmente ocupadas/i.test(extracted);
+  const text = placeholder || legacyGenerated ? '' : extracted;
+  const analysis = analyzeDisposition(text);
+  const source = reported
+    ? (verified?.['Fuente del detalle'] || notif['Fuente del detalle'] || 'Detalle informado')
+    : text ? 'Resumen del documento' : 'Sin disposición verificada';
+  let type = 'warning';
   let label = 'Revisar';
-  let headline = '';
-
-  let searchString = actionableText.toLowerCase();
-
-  if (diccionario.ignorar && Array.isArray(diccionario.ignorar)) {
-    for (const phrase of diccionario.ignorar) {
-      if (phrase && phrase.trim() !== '') {
-        searchString = searchString.split(phrase.toLowerCase()).join(' ');
-      }
-    }
-  }
-
-  const snippetRaw = actionableText.length > 300 ? actionableText.substring(0, 300) + '...' : actionableText;
-
-  let foundCategory = null;
-  let foundKeyword = null;
-
-  for (const word of diccionario.inmediato || []) {
-    if (searchString.includes(word.toLowerCase())) {
-      foundCategory = 'inmediato';
-      foundKeyword = word;
-      break;
-    }
-  }
-  if (!foundCategory) {
-    for (const word of diccionario.informativo || []) {
-      if (searchString.includes(word.toLowerCase())) {
-        foundCategory = 'informativo';
-        foundKeyword = word;
-        break;
-      }
-    }
-  }
-  if (!foundCategory) {
-    for (const word of diccionario.espera || []) {
-      if (searchString.includes(word.toLowerCase())) {
-        foundCategory = 'espera';
-        foundKeyword = word;
-        break;
-      }
-    }
-  }
-
-  if (foundCategory === 'inmediato') {
-    alertType = 'urgent';
+  const search = text.toLowerCase();
+  if ((diccionario.inmediato || []).some((word) => search.includes(word.toLowerCase()))) {
+    type = 'urgent';
     label = 'Requiere acción';
-    const kw = escapeHtml(String(foundKeyword).toUpperCase());
-    headline = `<strong>Acción inmediata:</strong> se detectó la palabra clave “${kw}”.`;
-    if (foundKeyword === 'bajo apremio de multa') {
-      headline += ' Requerimiento bajo apremio de multa.';
-    } else if (foundKeyword === 'caducidad') {
-      headline += ' Posible caducidad del título. Actúa inmediatamente.';
-    } else {
-      headline += ' Prepara los documentos o responde de inmediato.';
-    }
-  } else if (foundCategory === 'informativo') {
-    alertType = 'info';
+  } else if ((diccionario.informativo || []).some((word) => search.includes(word.toLowerCase()))) {
+    type = 'info';
     label = 'Informativa';
-    const kw = escapeHtml(String(foundKeyword).toUpperCase());
-    headline = `<strong>Carácter informativo:</strong> se detectó “${kw}”. El documento da visto bueno; no requiere acciones inmediatas.`;
-  } else if (foundCategory === 'espera') {
-    alertType = 'warning';
-    label = 'Revisar';
-    const kw = escapeHtml(String(foundKeyword).toUpperCase());
-    headline = `<strong>Advertencia:</strong> se detectó “${kw}”. Trámite, pago o visita programada; conviene revisarla con calma.`;
-  } else if (searchString.includes('auto') && searchString.includes('archivo')) {
-    alertType = 'warning';
-    label = 'Revisar';
-    headline = '<strong>Advertencia:</strong> auto de archivo detectado. Revisa si procede recurso de reposición.';
-  } else if (source !== 'CONTENIDO COMPLETO') {
-    alertType = 'warning';
-    label = 'Revisar';
-    headline = '<strong>Advertencia:</strong> se encontraron disposiciones específicas. Revisa el fragmento extraído.';
+  }
+  let headline;
+  if (analysis.action && /adiciona[rl]|devolv/i.test(text) && /celda/i.test(text) && /manifestar|requ[eé]ri/i.test(text)) {
+    headline = '<strong>Acción:</strong> manifestar si se desea adicionar o devolver las porciones de celdas parcialmente ocupadas.';
+  } else if (analysis.action) {
+    headline = `<strong>Disposición:</strong> ${escapeHtml(analysis.action)}`;
   } else {
-    alertType = 'warning';
-    label = 'Revisar';
-    headline = '<strong>Advertencia:</strong> notificación general. Revisa el documento adjunto en la plataforma ANM.';
+    headline = legacyGenerated
+      ? '<strong>Revisar el documento:</strong> vuelve a escanear para verificar la disposición y el plazo del auto.'
+      : '<strong>Revisar el documento:</strong> no hay una disposición específica verificada para esta notificación.';
   }
 
-  // 2. Detectar plazo (días o meses)
-  let daysAmount = 0;
-  let termPlain = '';
-  const daysMatch = searchString.match(/(?:(\d+)|(treinta|veinte|quince|diez|cinco|ocho|tres|un))\s*\(?\d*\)?\s*d[ií]as/i);
-  if (daysMatch) {
-    if (daysMatch[1]) {
-      daysAmount = parseInt(daysMatch[1], 10);
-    } else if (daysMatch[2]) {
-      const words = { treinta: 30, veinte: 20, quince: 15, diez: 10, ocho: 8, cinco: 5, tres: 3, un: 1 };
-      daysAmount = words[daysMatch[2].toLowerCase()] || 0;
-    }
-    if (daysAmount > 0) termPlain = `${daysAmount} días`;
-  }
-  if (!daysAmount) {
-    const monthsMatch = searchString.match(/(?:(\d+)|(un|uno|dos|tres|cuatro|cinco|seis))\s*\(?\d*\)?\s*mes(?:es)?/i);
-    if (monthsMatch) {
-      let months = 0;
-      if (monthsMatch[1]) months = parseInt(monthsMatch[1], 10);
-      else if (monthsMatch[2]) {
-        const words = { un: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6 };
-        months = words[monthsMatch[2].toLowerCase()] || 0;
+  const deadlineLines = [];
+  const isoDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) ? String(value) : '';
+  const formatIso = (iso) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('es-CO', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const publication = isoDate(notif['Fecha de publicación'] || notif.Fecha);
+  const effective = isoDate(notif['Fecha de notificación efectiva']);
+  const byState = /^estado$/i.test(String(notif['Tipo notificación'] || notif['Tipo notificacion'] || '').trim());
+  for (const term of analysis.terms) {
+    const basis = term.basis === 'notification' ? 'desde la notificación'
+      : term.basis === 'publication' ? 'desde la publicación' : 'con inicio por confirmar';
+    const start = term.basis === 'notification' ? (effective || (byState ? publication : ''))
+      : term.basis === 'publication' ? publication : '';
+    const deadline = start ? estimateDeadline(start, term) : null;
+    let line = `${termLabel(term)} ${basis}.`;
+    if (deadline) {
+      if (term.basis === 'notification' && !effective && byState) {
+        line += ` Notificación por estado publicada el ${formatIso(start)}.`;
       }
-      if (months > 0) {
-        daysAmount = months * 30;
-        termPlain = `${months} ${months === 1 ? 'mes' : 'meses'} (aprox. ${daysAmount} días)`;
+      line += ` Fecha de referencia ${formatIso(deadline.adjusted)}.`;
+      if (deadline.adjusted !== deadline.nominal) {
+        line += ` El mes se cumple el ${formatIso(deadline.nominal)} y se traslada al siguiente día hábil.`;
       }
-    }
-  }
-
-  let deadlineHtml = '';
-  let deadlinePlain = '';
-  if (daysAmount > 0) {
-    const notifDate = getNotificationDate(notif);
-    if (notifDate) {
-      const calDate = new Date(notifDate);
-      calDate.setDate(calDate.getDate() + daysAmount);
-      if (calDate.getDay() === 0) calDate.setDate(calDate.getDate() + 1);
-      if (calDate.getDay() === 6) calDate.setDate(calDate.getDate() + 2);
-
-      const busDate = new Date(notifDate);
-      let addedDays = 0;
-      while (addedDays < daysAmount) {
-        busDate.setDate(busDate.getDate() + 1);
-        if (busDate.getDay() !== 0 && busDate.getDay() !== 6) addedDays++;
-      }
-
-      const today = new Date();
-      const remainingCal = Math.ceil((calDate.getTime() - today.getTime()) / (1000 * 3600 * 24));
-      const remainingBus = Math.ceil((busDate.getTime() - today.getTime()) / (1000 * 3600 * 24));
-      const calLabel = calDate.toLocaleDateString('es-CO', { day: '2-digit', month: 'short', year: 'numeric' });
-      const busLabel = busDate.toLocaleDateString('es-CO', { day: '2-digit', month: 'short', year: 'numeric' });
-      const publishedLabel = formatShortDate(notifDate);
-
-      const calLine = remainingCal > 0
-        ? `Si son <strong>días calendario</strong>: vence aprox. el <strong>${calLabel}</strong> (faltan ${remainingCal} días).`
-        : `Si son <strong>días calendario</strong>: <span class="overdue">¡Vencido!</span> (era el ${calLabel}).`;
-      const busLine = remainingBus > 0
-        ? `Si son <strong>días hábiles</strong>: vence aprox. el <strong>${busLabel}</strong> (faltan ${remainingBus} días).`
-        : `Si son <strong>días hábiles</strong>: <span class="overdue">¡Vencido!</span> (era el ${busLabel}).`;
-
-      deadlineHtml = `
-        <strong>Plazo detectado:</strong> ${escapeHtml(termPlain)} desde la publicación del ${escapeHtml(publishedLabel)}.
-        <ul>
-          <li>${calLine}</li>
-          <li>${busLine}</li>
-        </ul>
-        <p class="mt-1 text-[11px] opacity-80">Las fechas exactas pueden variar por festivos de ley.</p>
-      `;
-      deadlinePlain = `Plazo: ${termPlain} desde ${publishedLabel}. Calendario: ${remainingCal > 0 ? `vence ${calLabel} (faltan ${remainingCal} días)` : `vencido (${calLabel})`}. Hábiles: ${remainingBus > 0 ? `vence ${busLabel} (faltan ${remainingBus} días)` : `vencido (${busLabel})`}.`;
+      line += ' Confirma el último día hábil y posibles suspensiones con la ANM.';
     } else {
-      deadlineHtml = `<strong>Plazo detectado:</strong> ${escapeHtml(termPlain)}.`;
-      deadlinePlain = `Plazo: ${termPlain}.`;
+      line += ' Confirma la fecha de inicio y el vencimiento en el expediente.';
     }
+    deadlineLines.push(line);
   }
-
-  const resumenRaw = String(notif['Resumen (Resuelve)'] || '').trim();
-  const resumenLong = resumenRaw.length > 320
-    ? resumenRaw.slice(0, 1400) + (resumenRaw.length > 1400 ? '…' : '')
+  const deadlinePlain = deadlineLines.join(' ');
+  const deadlineHtml = deadlineLines.length
+    ? `<strong>Plazo detectado:</strong> ${deadlineLines.map(escapeHtml).join('<br>')}`
     : '';
-
+  const snippet = text.slice(0, 1400);
   return {
-    type: alertType,
-    label,
-    headline,
-    deadlineHtml,
-    deadlinePlain,
-    snippet: snippetRaw,
-    snippetHtml: escapeHtml(snippetRaw),
-    source,
-    resumenRaw,
-    resumenLong,
-    html: `<strong>Fragmento analizado (${escapeHtml(source)}):</strong><br><em>“…${escapeHtml(snippetRaw)}…”</em><br><br>${headline}${deadlinePlain ? `<br><br>${deadlinePlain}` : ''}`
+    type, label, headline, deadlineHtml, deadlinePlain, snippet,
+    snippetHtml: escapeHtml(snippet), source, resumenRaw: text,
+    resumenLong: text.length > 320 ? text.slice(0, 1400) : '',
+    html: `${headline}${deadlinePlain ? `<br>${escapeHtml(deadlinePlain)}` : ''}`
   };
 }
 
