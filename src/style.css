@@ -1346,6 +1346,17 @@
   }
 
   /* ── Footer ── */
+  .app-version-badge {
+    flex-shrink: 0;
+    border: 1px solid var(--color-line, rgba(148, 163, 184, 0.3));
+    border-radius: 0.4rem;
+    padding: 0.1rem 0.4rem;
+    color: var(--text-secondary, #cbd5e1);
+    font-size: 0.7rem;
+    font-weight: 600;
+    line-height: 1.25;
+  }
+
   .app-footer {
     padding-bottom: 1.5rem;
   }

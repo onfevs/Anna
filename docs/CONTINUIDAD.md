@@ -1,5 +1,9 @@
 # Continuidad de ANNA
 
+## Versión visible
+
+La versión del paquete en `package.json` se comparte mediante `lib/version.js` entre la interfaz y `/api/health`. Aparece en la barra superior, el menú lateral, el pie de página y la sección Acerca de. El flujo de GitHub incrementa la versión patch al publicar en `main` y la compilación incorpora ese número.
+
 ## Reescaneo por placa y cobertura general
 
 La revisión reforzada distingue candidatos con coincidencia para una placa de documentos generales cuya relación sigue sin confirmar. Estos últimos se muestran como cobertura limitada en el detalle y el panel. El OCR de candidatos guarda avance por documento y conjunto de placas durante 24 horas en el navegador. Un reintento continúa las páginas pendientes dentro del presupuesto de 36 páginas. La revisión histórica explícita sigue disponible para documentos generales. Una limitación de la fuente puede persistir aunque se reintente una placa.

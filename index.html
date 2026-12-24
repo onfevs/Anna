@@ -71,6 +71,7 @@
               <h1 class="bg-linear-to-br from-amber-400 to-red-500 bg-clip-text text-xl font-black leading-none tracking-[0.2em] text-transparent">ANNA</h1>
               <span class="mt-1 block text-[10px] font-medium uppercase tracking-[0.15em] text-slate-500">Gestor de Notificaciones</span>
               <span class="mt-0.5 block text-[10px] text-slate-400">Agencia Nacional de Minería</span>
+              <span class="mt-0.5 block text-[10px] text-slate-400" data-app-version>Versión</span>
             </div>
           </div>
           <button id="sidebar-close" class="action-btn h-11 w-11 md:hidden" type="button" aria-label="Cerrar menú">
@@ -131,7 +132,10 @@
             <span data-icon="menu" class="h-[18px] w-[18px]" aria-hidden="true"></span>
           </button>
           <div class="min-w-0 flex-1">
-            <h2 id="page-title" class="truncate text-base font-bold leading-tight sm:text-lg">Dashboard</h2>
+            <div class="flex min-w-0 items-center gap-2">
+              <h2 id="page-title" class="truncate text-base font-bold leading-tight sm:text-lg">Dashboard</h2>
+              <span class="app-version-badge" data-app-version title="Versión instalada">Versión</span>
+            </div>
             <div class="flex min-w-0 items-center gap-2 text-[11px] text-slate-500">
               <span class="topbar-date hidden shrink-0 capitalize min-[380px]:inline" id="topbar-date"></span>
               <span class="topbar-date-sep hidden min-[380px]:inline" aria-hidden="true">·</span>
@@ -577,7 +581,7 @@
                 <span class="card-icon bg-white/5 text-slate-300"><span data-icon="info" class="h-5 w-5" aria-hidden="true"></span></span>
                 <h4 class="text-sm font-semibold text-slate-100">Acerca de</h4>
               </div>
-              <p class="mb-3 text-xs leading-relaxed text-slate-400">ANNA Monitor v1.1 — Herramienta para monitorear las notificaciones por avisos publicadas por la Agencia Nacional de Minería (ANM) para tus títulos mineros, incluidos autos masivos de devolución o adición de celdas. Esta herramienta hace web scraping de la página oficial de la ANM y lee los PDFs publicados.</p>
+              <p class="mb-3 text-xs leading-relaxed text-slate-400">ANNA Monitor · <span data-app-version>Versión</span> — Herramienta para monitorear las notificaciones por avisos publicadas por la Agencia Nacional de Minería (ANM) para tus títulos mineros, incluidos autos masivos de devolución o adición de celdas. Esta herramienta consulta la página oficial de la ANM y lee los PDF publicados.</p>
               <p class="rounded-xl border border-brand/15 bg-brand/5 p-3 text-xs leading-relaxed text-slate-400">Esta herramienta es de uso personal y no reemplaza la consulta oficial ni la asesoría jurídica. Siempre verifica la información directamente en <a href="https://www.anm.gov.co" target="_blank" rel="noopener noreferrer" class="font-medium text-brand-light hover:underline">www.anm.gov.co</a></p>
             </div>
           </div>
@@ -588,6 +592,7 @@
           <div class="mx-auto flex max-w-6xl flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
             <div class="space-y-1.5">
               <p class="text-sm font-semibold tracking-wide text-slate-200">ANNA — Gestor de Notificaciones · Agencia Nacional de Minería</p>
+              <p data-app-version>Versión</p>
               <p>© <span id="footer-year">2026</span> Jorge Vallejo. Todos los derechos reservados.</p>
               <p><a class="footer-link" href="/privacidad.html">Privacidad</a> · <a class="footer-link" href="/cookies.html">Cookies</a> · <a class="footer-link" href="/terminos.html">Términos</a></p>
               <p class="text-[11px] leading-relaxed text-slate-600">Herramienta de uso personal para monitoreo de notificaciones; no reemplaza la consulta oficial en la Agencia Nacional de Minería.</p>

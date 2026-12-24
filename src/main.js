@@ -19,6 +19,11 @@ import { cleanMineName, loadMineNames, MINE_NAMES_KEY } from './mine-names.js';
 import { scanHolderPublications } from './holder-monitor.js';
 import { identifyHolder, matchLoadedHolders } from './holder-identity.js';
 import { parseOrderedTitleList } from './title-import.js';
+import { APP_VERSION } from '../lib/version.js';
+
+document.querySelectorAll('[data-app-version]').forEach((element) => {
+  element.textContent = `v${APP_VERSION}`;
+});
 
 const API_BASE = '/api';
 const ANM_NOTIFICATIONS_URL = 'https://www.anm.gov.co/notificaciones-por-avisos';
