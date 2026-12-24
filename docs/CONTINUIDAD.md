@@ -1,5 +1,9 @@
 # Continuidad de ANNA
 
+## Configuración de Vercel
+
+`functions.api/index.js.includeFiles` debe ser un único patrón glob de texto. Se usa un patrón con llaves para incluir los recursos de OCR y evitar el error de validación del esquema. La prueba `test/vercel-config.test.js` protege el tipo de este campo.
+
 ## Corrección del Estado 114 y archivo de títulos
 
 El Estado 114 de Cali del 24/12/2026 contiene las placas FAF-143, FAF-144 y FAF-14C en la página 4, y GE3-11572X en la 5. El listado oficial solo indica un grupo de titulares y las placas están en imágenes del PDF. El lector incorpora reconocimiento local en español para localizar coincidencias completas y enlazar la página del Estado. La coincidencia exige consultar el documento para confirmar el alcance del requerimiento.

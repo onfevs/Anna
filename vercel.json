@@ -5,12 +5,7 @@
   "functions": {
     "api/index.js": {
       "maxDuration": 60,
-      "includeFiles": [
-        "node_modules/@tesseract.js-data/spa/4.0.0_best_int/**",
-        "node_modules/tesseract.js/**",
-        "node_modules/tesseract.js-core/**",
-        "node_modules/@napi-rs/canvas*/**"
-      ]
+      "includeFiles": "node_modules/{@tesseract.js-data/spa/4.0.0_best_int/**,tesseract.js/**,tesseract.js-core/**,@napi-rs/canvas*/**}"
     }
   },
   "headers": [
