@@ -245,7 +245,7 @@
           <div class="quick-search-panel mt-4 hidden" id="quick-search-panel">
             <div class="flex items-center gap-2 rounded-2xl border border-line bg-night-800/80 p-2 pl-3 transition focus-within:border-brand/50 focus-within:ring-2 focus-within:ring-brand/10">
               <span data-icon="search" class="h-5 w-5 shrink-0 text-slate-500" aria-hidden="true"></span>
-              <input type="text" id="quick-search-input" placeholder="Buscar por placa, titular, municipio..." autocomplete="off" class="min-w-0 flex-1 bg-transparent text-base text-slate-100 outline-none placeholder:text-slate-500 sm:text-sm" aria-label="Buscar títulos" />
+              <input type="text" id="quick-search-input" placeholder="Buscar por placa, nombre de mina, titular..." autocomplete="off" class="min-w-0 flex-1 bg-transparent text-base text-slate-100 outline-none placeholder:text-slate-500 sm:text-sm" aria-label="Buscar títulos" />
               <button class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/5 hover:text-white" id="quick-search-close" type="button" aria-label="Cerrar búsqueda">
                 <span data-icon="x" class="h-4 w-4" aria-hidden="true"></span>
               </button>
@@ -409,7 +409,7 @@
             <div class="flex flex-col gap-2.5 lg:flex-row lg:items-center">
               <div class="relative min-w-0 flex-1">
                 <span data-icon="search" class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" aria-hidden="true"></span>
-                <input type="search" id="notif-search-input" class="field-input pl-9" placeholder="Buscar por placa, regional, tipo, número..." aria-label="Buscar notificaciones" autocomplete="off" />
+                <input type="search" id="notif-search-input" class="field-input pl-9" placeholder="Buscar por placa, nombre de mina, regional..." aria-label="Buscar notificaciones" autocomplete="off" />
               </div>
               <div class="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1 lg:mx-0 lg:flex-wrap lg:overflow-visible lg:px-0 lg:pb-0">
                 <button class="notif-quick-btn active" data-quick-filter="all" type="button">Todas <span class="pill-count" data-quick-count="all"></span></button>
@@ -754,6 +754,20 @@
           <p class="rounded-xl border border-brand/15 bg-brand/5 p-3 text-xs leading-relaxed text-slate-400">ANNA es una herramienta personal de apoyo y no reemplaza la consulta oficial en la ANM ni la asesoría profesional.</p>
         </div>
       </div>
+    </div>
+
+    <div class="modal-overlay fixed inset-0 z-[1400] items-center justify-center bg-black/70 p-4 backdrop-blur-sm" id="mine-name-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="mine-name-title">
+      <form id="mine-name-form" class="modal-content w-full max-w-sm rounded-3xl border border-line bg-night-700 p-5 shadow-2xl">
+        <h3 id="mine-name-title" class="text-base font-bold text-slate-50">Nombre de la mina</h3>
+        <p class="mt-1 text-sm text-slate-400">Título <strong id="mine-name-plate" class="font-mono text-slate-100"></strong></p>
+        <label for="mine-name-input" class="mt-4 mb-1.5 block text-sm font-semibold text-slate-200">Nombre o sobrenombre</label>
+        <input id="mine-name-input" class="field-input" maxlength="80" placeholder="Ej. El Alemán" autocomplete="off" />
+        <p class="mt-2 text-xs text-slate-400">Se mostrará debajo de la placa. Déjalo vacío para quitarlo.</p>
+        <div class="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <button id="mine-name-cancel" class="btn-secondary" type="button">Cancelar</button>
+          <button class="btn-primary" type="submit">Guardar nombre</button>
+        </div>
+      </form>
     </div>
 
     <!-- Confirm Modal -->

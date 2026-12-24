@@ -15,6 +15,7 @@ import {
 } from './pwa.js';
 import { icon, hydrateIcons } from './icons.js';
 import { initPublications } from './publications.js';
+import { cleanMineName, loadMineNames, MINE_NAMES_KEY } from './mine-names.js';
 
 const API_BASE = '/api';
 const ANM_NOTIFICATIONS_URL = 'https://www.anm.gov.co/notificaciones-por-avisos';
@@ -29,6 +30,7 @@ const PLACA_REGEX = /^[A-Z0-9][A-Z0-9-]{2,19}$/;
 
 const state = {
   titles: [],
+  mineNames: new Map(),
   results: new Map(), // placa -> scrape result
   currentView: 'dashboard',
   currentFilter: 'all',
@@ -55,6 +57,53 @@ const state = {
   confirmResolver: null
 };
 let publicationsController;
+let editingMineTitle = null;
+
+function persistMineNames() {
+  try {
+    localStorage.setItem(MINE_NAMES_KEY, JSON.stringify(Object.fromEntries(state.mineNames)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getMineName(placa) {
+  return state.mineNames.get(placa) || '';
+}
+
+function searchText(value) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+function openMineNameEditor(placa) {
+  if (!state.titles.includes(placa)) return;
+  editingMineTitle = placa;
+  document.getElementById('mine-name-plate').textContent = placa;
+  document.getElementById('mine-name-input').value = getMineName(placa);
+  openOverlay(document.getElementById('mine-name-modal'), { focusSelector: '#mine-name-input' });
+}
+
+function closeMineNameEditor() {
+  editingMineTitle = null;
+  closeOverlay(document.getElementById('mine-name-modal'));
+}
+
+function saveMineName(event) {
+  event.preventDefault();
+  if (!editingMineTitle) return;
+  const placa = editingMineTitle;
+  const name = cleanMineName(document.getElementById('mine-name-input').value);
+  state.mineNames.set(editingMineTitle, name);
+  const saved = persistMineNames();
+  closeMineNameEditor();
+  refreshAfterDataChange();
+  const editButton = state.modalPlaca === placa
+    ? document.querySelector('[data-modal-action="mine-name"]')
+    : Array.from(document.querySelectorAll('.mine-name-edit')).find((button) => button.dataset.placa === placa);
+  editButton?.focus({ preventScroll: true });
+  showToast(saved ? (name ? 'Nombre de mina guardado' : 'Nombre de mina eliminado') : 'No se pudo guardar en este dispositivo', saved ? 'success' : 'error');
+}
 
 // Se hidrata la iconografía SVG y se inicializa la PWA antes de que el
 // navegador dispare beforeinstallprompt.
@@ -1265,6 +1314,7 @@ function renderAttentionPanel() {
             <span class="badge badge-danger">${item.pending} pendiente${item.pending === 1 ? '' : 's'}</span>
             ${item.massCount > 0 ? `<span class="badge badge-mass">${icon('layers', 'h-3 w-3')} Auto masivo</span>` : ''}
           </span>
+          ${getMineName(item.placa) ? `<span class="mine-name-label">${escapeHtml(getMineName(item.placa))}</span>` : ''}
           <span class="mt-1 block truncate text-[11px] text-slate-400">${escapeHtml(tipo)}${numero ? ` · ${escapeHtml(numero)}` : ''}${dateLabel ? ` · ${escapeHtml(dateLabel)}` : ''}</span>
         </span>
         <span class="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-brand-light">
@@ -1299,9 +1349,9 @@ function renderTitlesGrid() {
     if (filterEtapa && (r.etapa || '') !== filterEtapa) return false;
 
     if (searchTerm) {
-      if (t.toLowerCase().includes(searchTerm)) return true;
-      const searchStr = `${r.titular || ''} ${r.tipo || ''} ${r.mineral || ''} ${r.area || ''} ${r.etapa || ''} ${r.departamento || ''} ${r.municipio || ''} ${r.clasificacion || ''}`.toLowerCase();
-      if (!searchStr.includes(searchTerm)) return false;
+      if (searchText(t).includes(searchText(searchTerm))) return true;
+      const searchStr = searchText(`${getMineName(t)} ${r.titular || ''} ${r.tipo || ''} ${r.mineral || ''} ${r.area || ''} ${r.etapa || ''} ${r.departamento || ''} ${r.municipio || ''} ${r.clasificacion || ''}`);
+      if (!searchStr.includes(searchText(searchTerm))) return false;
     }
 
     if (dashboardMineral) {
@@ -1609,6 +1659,7 @@ function renderTitleCard(placa, result) {
             ${yearBadge ? `<span class="badge badge-brand">${escapeHtml(yearBadge)}</span>` : ''}
             ${massCount > 0 ? `<span class="badge badge-mass">${icon('layers', 'h-3 w-3')} Auto masivo${massCount > 1 ? ` ×${massCount}` : ''}</span>` : ''}
           </div>
+          ${getMineName(placa) ? `<p class="mine-name-label">${escapeHtml(getMineName(placa))}</p>` : ''}
           ${titular ? `<p class="mt-1.5 truncate text-xs text-slate-400" title="${escapeHtml(titular)}">${escapeHtml(titular)}</p>` : ''}
           ${(etapa || municipio || regional) ? `
             <div class="notif-meta">
@@ -1730,6 +1781,7 @@ function renderTitlesList() {
             ${tipoSafe} ${icon('refresh-cw', 'h-3 w-3')}
           </button>
         </div>
+        ${getMineName(title) ? `<p class="mine-name-label">${escapeHtml(getMineName(title))}</p>` : ''}
         ${titular ? `<p class="mt-1 truncate text-xs text-slate-400" title="${titularSafe}">${titularSafe}</p>` : ''}
       </div>
       <div class="flex flex-wrap items-center gap-2 sm:shrink-0 sm:justify-end">
@@ -1740,6 +1792,7 @@ function renderTitlesList() {
           <button class="assign-min-btn inline-flex min-h-9 cursor-pointer items-center justify-center rounded-lg border px-2.5 text-[11px] font-semibold transition sm:min-h-0 sm:rounded-md sm:px-1.5 sm:py-0.5 sm:text-[10px] ${isOtros ? 'border-slate-300 bg-slate-300 text-black' : 'border-slate-500/50 bg-transparent text-slate-400 hover:bg-white/5'}" data-placa="${titleSafe}" data-mineral="otros" type="button" title="Asignar a Otros">Otr</button>
         </div>
         <div class="ml-auto flex items-center gap-1.5 sm:ml-0">
+          <button class="mine-name-edit btn-secondary" data-placa="${titleSafe}" type="button" aria-label="Editar nombre de mina de ${titleSafe}">Nombre de mina</button>
           <button class="card-action-btn card-scan-btn" data-placa="${titleSafe}" type="button" title="Escanear" aria-label="Escanear ${titleSafe}">
             ${icon('refresh-cw', 'h-4 w-4')}
           </button>
@@ -1753,6 +1806,9 @@ function renderTitlesList() {
   }).join('');
 
   // Eventos de la lista
+  list.querySelectorAll('.mine-name-edit').forEach((btn) => {
+    btn.addEventListener('click', () => openMineNameEditor(btn.dataset.placa));
+  });
   list.querySelectorAll('.delete-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       confirmRemoveTitle(btn.dataset.placa);
@@ -1836,6 +1892,11 @@ async function addTitle(placa, { silent = false } = {}) {
 
   const tipo = state.currentTitlesTab === 'aplicaciones' ? 'Aplicación' : 'Título';
   const existing = state.results.get(cleaned) || { hasNotifications: false, notifications: [] };
+  const defaultName = loadMineNames('{}', [cleaned]).get(cleaned);
+  if (defaultName && !state.mineNames.has(cleaned)) {
+    state.mineNames.set(cleaned, defaultName);
+    persistMineNames();
+  }
   existing.tipo = tipo;
   existing.userDefinedTipo = tipo;
   state.results.set(cleaned, existing);
@@ -1906,6 +1967,7 @@ async function removeTitle(placa) {
   if (index < 0) return;
 
   const removedResult = state.results.get(placa);
+  const removedName = state.mineNames.get(placa);
   let snapshot = null;
   try {
     snapshot = removedResult ? JSON.parse(JSON.stringify(removedResult)) : null;
@@ -1915,6 +1977,8 @@ async function removeTitle(placa) {
 
   state.titles.splice(index, 1);
   state.results.delete(placa);
+  state.mineNames.delete(placa);
+  persistMineNames();
 
   if (state.modalPlaca === placa) closeTitleDetail();
   refreshAfterDataChange({ modal: false });
@@ -1929,6 +1993,8 @@ async function removeTitle(placa) {
       const restoreIndex = Math.min(index, state.titles.length);
       state.titles.splice(restoreIndex, 0, placa);
       if (snapshot) state.results.set(placa, snapshot);
+      if (removedName !== undefined) state.mineNames.set(placa, removedName);
+      persistMineNames();
       refreshAfterDataChange({ modal: false });
       await saveTitles(state.titles);
       persistResults();
@@ -2175,11 +2241,12 @@ function applyNotificationFilters(all) {
   else if (state.notifQuickFilter === 'mass') list = list.filter((n) => n._mass);
   else if (state.notifQuickFilter === 'resolved') list = list.filter((n) => n._resolved);
 
-  const query = state.notifSearch.trim().toLowerCase();
+  const query = searchText(state.notifSearch.trim());
   if (query) {
     list = list.filter((n) => {
       const haystack = [
         n.placa,
+        getMineName(n.placa),
         n['Tipo notificación'],
         n['Tipo notificacion'],
         n['Punto atención regional'],
@@ -2189,7 +2256,7 @@ function applyNotificationFilters(all) {
         n['Placa título minero'],
         n['Resumen (Resuelve)'],
         n.content
-      ].filter(Boolean).join(' ').toLowerCase();
+      ].filter(Boolean).map(searchText).join(' ');
       return haystack.includes(query);
     });
   }
@@ -2310,6 +2377,7 @@ function buildNotificationCard(notif, { modal = false, hidePlaca = false, showDe
         </div>
       </div>
 
+      ${!hidePlaca && getMineName(placa) ? `<p class="mine-name-label">${escapeHtml(getMineName(placa))}</p>` : ''}
       ${(numero || regional || placa) ? `
         <div class="notif-meta">
           ${numero ? `<span>${icon('file-text', 'h-3 w-3')} ${escapeHtml(numero)}</span>` : ''}
@@ -2761,6 +2829,8 @@ function renderDetailSummaryTab(placa, result, visible, allCount) {
           ${result?.error ? `<span class="badge badge-danger">${icon('alert-triangle', 'h-3 w-3')} Error de escaneo</span>` : ''}
         </div>
         <p class="mt-2 break-all font-mono text-2xl font-bold text-amber-400">${placaSafe}</p>
+        ${getMineName(placa) ? `<p class="mine-name-label">${escapeHtml(getMineName(placa))}</p>` : ''}
+        <button class="btn-secondary mt-2 min-h-10 py-2 text-xs" data-modal-action="mine-name" type="button">Editar nombre de mina</button>
         ${titular ? `<p class="mt-1 text-xs text-slate-400">${escapeHtml(titular)}</p>` : ''}
         ${(etapa || municipio || regional) ? `
           <div class="notif-meta">
@@ -2972,6 +3042,7 @@ function renderDetailDocumentsTab(placa, result, visible, allCount) {
 }
 
 function bindModalBodyEvents(body, placa) {
+  body.querySelector('[data-modal-action="mine-name"]')?.addEventListener('click', () => openMineNameEditor(placa));
   body.querySelectorAll('.resolve-btn-modal').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -3396,7 +3467,7 @@ function closeHelpModal() {
 }
 
 function getTopVisibleModal() {
-  const ids = ['confirm-modal', 'help-modal', 'install-modal', 'detail-modal'];
+  const ids = ['mine-name-modal', 'confirm-modal', 'help-modal', 'install-modal', 'detail-modal'];
   for (const id of ids) {
     const el = document.getElementById(id);
     if (isOverlayVisible(el)) return el;
@@ -3405,6 +3476,11 @@ function getTopVisibleModal() {
 }
 
 function closeTopModal() {
+  const mineName = document.getElementById('mine-name-modal');
+  if (isOverlayVisible(mineName)) {
+    closeMineNameEditor();
+    return true;
+  }
   const confirm = document.getElementById('confirm-modal');
   if (isOverlayVisible(confirm)) {
     settleConfirm(false);
@@ -3560,6 +3636,12 @@ async function init() {
 
   loadingStatus.textContent = 'Cargando títulos mineros...';
   await fetchTitles();
+  try {
+    state.mineNames = loadMineNames(localStorage.getItem(MINE_NAMES_KEY), state.titles);
+  } catch {
+    state.mineNames = loadMineNames('', state.titles);
+  }
+  persistMineNames();
 
   loadingStatus.textContent = 'Cargando resultados previos...';
   loadPersistedResults();
@@ -3677,7 +3759,8 @@ async function handleBulkImportFile(file) {
   } else if (parsedJson && parsedJson.version === '2.0' && Array.isArray(parsedJson.titles)) {
     parsedJson.titles.forEach((item) => {
       const cleaned = String(item || '').toUpperCase().trim();
-      if (pushTitle(cleaned) && parsedJson.configs && parsedJson.configs[item]) {
+      pushTitle(cleaned);
+      if (state.titles.includes(cleaned) && parsedJson.configs && parsedJson.configs[item]) {
         configs[cleaned] = parsedJson.configs[item];
       }
     });
@@ -3700,7 +3783,22 @@ async function handleBulkImportFile(file) {
     });
   }
 
+  let importedNames = 0;
+  for (const [placa, conf] of Object.entries(configs)) {
+    const name = cleanMineName(conf?.nombreMina);
+    if (name && !getMineName(placa)) {
+      state.mineNames.set(placa, name);
+      importedNames++;
+    }
+  }
+  if (importedNames) persistMineNames();
+
   if (added.length === 0) {
+    if (importedNames) {
+      refreshAfterDataChange();
+      showToast(`${importedNames} nombre(s) de mina importado(s)`, 'success');
+      return;
+    }
     showToast('No se encontraron títulos nuevos válidos', 'info');
     return;
   }
@@ -3738,14 +3836,14 @@ function exportTitlesBackup() {
     configs: {}
   };
   state.titles.forEach((placa) => {
-    const res = state.results.get(placa);
-    if (!res) return;
+    const res = state.results.get(placa) || {};
     exportData.configs[placa] = {
       userDefinedTipo: res.userDefinedTipo,
       userDefinedMineral: res.userDefinedMineral,
       tipo: res.tipo,
       mineral: res.mineral,
-      titular: res.titular
+      titular: res.titular,
+      nombreMina: getMineName(placa)
     };
   });
   downloadTextFile('anna_titulos_backup.json', JSON.stringify(exportData, null, 2), 'application/json;charset=utf-8');
@@ -3967,6 +4065,11 @@ function bindEvents() {
   });
 
   // Confirmaciones
+  document.getElementById('mine-name-form')?.addEventListener('submit', saveMineName);
+  document.getElementById('mine-name-cancel')?.addEventListener('click', closeMineNameEditor);
+  document.getElementById('mine-name-modal')?.addEventListener('click', (event) => {
+    if (event.target === event.currentTarget) closeMineNameEditor();
+  });
   document.getElementById('confirm-ok')?.addEventListener('click', () => settleConfirm(true));
   document.getElementById('confirm-cancel')?.addEventListener('click', () => settleConfirm(false));
   document.getElementById('confirm-modal')?.addEventListener('click', (e) => {

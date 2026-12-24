@@ -2527,6 +2527,14 @@ h1, h2, h3, h4 { font-family: "Montserrat", ui-sans-serif, sans-serif; }
 .publication-note { margin-top: .75rem; }
 .nav-btn.active { color: #e1d7ff; background: rgba(134, 110, 199, .17); }
 .title-card-placa { font-family: "Montserrat", sans-serif; font-weight: 700; }
+.mine-name-label {
+  display: block;
+  margin-top: .3rem;
+  color: #c6b7ff;
+  font-weight: 600;
+  font-size: .9rem;
+  overflow-wrap: anywhere;
+}
 @media (max-width: 600px) {
   .publication-controls label { flex: 1; }
   .publication-controls select { min-width: 0; }

@@ -21,6 +21,8 @@ El escaneo por placa contrasta también las cinco páginas más recientes del li
 
 ## Arquitectura y datos
 
+Los nombres de mina son etiquetas opcionales y editables asociadas a la placa. Se guardan por separado en `anna_mine_names` en el navegador, sobreviven a los escaneos y a la limpieza de resultados, y se incluyen en los respaldos JSON de títulos. Para G6139005 se propone «El Alemán» al cargar el título por primera vez, mientras no exista una elección guardada.
+
 - `GET /api/publications?year=2026&month=12&page=0` devuelve la página del mes. `refresh=1` invalida la caché del explorador.
 - `POST /api/publications/check` recibe año, mes, página, índice de fila y títulos. El servidor obtiene la URL del listado oficial y valida el dominio antes de leerla.
 - `GET /api/scrape/:placa?fresh=1` evita la caché del resultado por placa. Las cachés de documentos y del listado reciente siguen teniendo sus propios TTL.
