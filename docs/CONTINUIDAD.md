@@ -1,5 +1,9 @@
 # Continuidad de ANNA
 
+## Cierre de tareas
+
+El usuario solicita que cada tarea terminada incluya pruebas, commit descriptivo y push a GitHub. Revisa los archivos antes de preparar el commit y sincroniza `main` con el remoto. GitHub Actions incrementa la versión patch después del push.
+
 ## Versión visible
 
 La versión del paquete en `package.json` se comparte mediante `lib/version.js` entre la interfaz y `/api/health`. Aparece en la barra superior, el menú lateral, el pie de página y la sección Acerca de. El flujo de GitHub incrementa la versión patch al publicar en `main` y la compilación incorpora ese número.

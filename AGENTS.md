@@ -10,7 +10,7 @@ Antes de trabajar, lee [docs/CONTINUIDAD.md](docs/CONTINUIDAD.md), revisa `git s
 - Usa fechas de publicación de la tabla oficial para los meses. El filtro de mes de la ANM se refiere a la liberación de área y puede producir fechas distintas.
 - La placa del caso de regresión es `LI9-10591`. El 24/12/2026 figura en Estado PARME-087, Medellín. Conserva una prueba de ese caso.
 - No añadas autenticación sin una nueva solicitud. No publiques ni incluyas secretos, datos privados, respaldos de títulos o capturas en commits. Respeta los archivos ya modificados por el usuario.
-- El versionado patch se ejecuta en GitHub Actions al hacer push a `main`. No hagas push ni despliegues sin autorización. Actualiza estas notas y `docs/CONTINUIDAD.md` al cerrar cambios relevantes.
+- El versionado patch se ejecuta en GitHub Actions al hacer push a `main`. El usuario autoriza crear un commit descriptivo y hacer push al terminar cada tarea. Verifica las pruebas y sincroniza la rama antes del envío. No incluyas archivos privados ni fuerces el push. Los despliegues manuales requieren autorización. Actualiza estas notas y `docs/CONTINUIDAD.md` al cerrar cambios relevantes.
 
 ## Verificación
 
