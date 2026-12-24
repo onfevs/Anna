@@ -1,7 +1,7 @@
 {
   "name": "anna",
   "private": true,
-  "version": "1.0.12",
+  "version": "1.0.13",
   "type": "module",
   "engines": {
     "node": "24.x"
