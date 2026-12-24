@@ -1,5 +1,9 @@
 # Continuidad de ANNA
 
+## Reescaneo por placa y cobertura general
+
+La revisión reforzada distingue candidatos con coincidencia para una placa de documentos generales cuya relación sigue sin confirmar. Estos últimos se muestran como cobertura limitada en el detalle y el panel. El OCR de candidatos guarda avance por documento y conjunto de placas durante 24 horas en el navegador. Un reintento continúa las páginas pendientes dentro del presupuesto de 36 páginas. La revisión histórica explícita sigue disponible para documentos generales. Una limitación de la fuente puede persistir aunque se reintente una placa.
+
 ## Importación de listas ordenadas
 
 La opción Importar de Mis Títulos acepta respaldos JSON versión 2.0 y CSV. Para un TXT con más de 16 códigos separados por comas o espacios, solicita confirmar que los últimos 16 se clasifiquen como títulos y los anteriores como aplicaciones. Conserva las notificaciones existentes y actualiza los tipos de los códigos incluidos. La lista privada preparada para el usuario se guarda en un archivo `anna_titulos_backup*.json` ignorado por Git.

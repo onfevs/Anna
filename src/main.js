@@ -91,6 +91,42 @@ function updateHolderReview(row, complete) {
   }
 }
 
+// La lectura se reanuda por documento y conjunto de placas durante 24 horas.
+function scanWatchedPublications(titles, options) {
+  let progress = {};
+  try {
+    const saved = JSON.parse(localStorage.getItem('anna_holder_ocr_progress') || '{}');
+    progress = Object.fromEntries(Object.entries(saved).filter(([, value]) => Date.now() - (value.__at || 0) < 86400000));
+  } catch { /* La lectura puede continuar sin caché local. */ }
+  return scanHolderPublications({
+    ...options, titles, targeted: true, ocrProgress: progress,
+    onOcrProgress: (entries) => {
+      try {
+        const recent = Object.entries(entries).sort((a, b) => (b[1].__at || 0) - (a[1].__at || 0)).slice(0, 500);
+        localStorage.setItem('anna_holder_ocr_progress', JSON.stringify(Object.fromEntries(recent)));
+      } catch { /* El escaneo sigue aunque no se pueda guardar el avance. */ }
+    }
+  });
+}
+
+const generalScanWarnings = new Set([
+  'Algunos Estados no pudieron leerse por completo.',
+  'No se pudieron leer todos los Estados consultados.',
+  'No se pudieron leer todos los autos masivos.',
+  'Algunos PDF exceden el límite de lectura o carecen de texto.',
+  'No se pudo consultar una o más páginas de Estados.'
+]);
+
+function separateScanCoverage(result) {
+  const warnings = result.scanWarnings || [];
+  const general = warnings.filter((warning) => generalScanWarnings.has(warning));
+  if (!general.length) return;
+  result.scanWarnings = warnings.filter((warning) => !generalScanWarnings.has(warning));
+  result.scanCoverageLimited = true;
+  result.scanNotes = [...new Set([...(result.scanNotes || []), ...general,
+    'Estas limitaciones corresponden al listado general de Estados y autos.'])];
+}
+
 function renderHolderUnresolved() {
   const panel = document.getElementById('holder-unresolved');
   const list = document.getElementById('holder-unresolved-list');
@@ -833,6 +869,7 @@ async function scrapeTitle(placa, signal, { careful = true } = {}) {
     } catch (e) {
       throw new Error('Respuesta inválida del servidor (no es JSON)');
     }
+    separateScanCoverage(data);
     if (!state.titles.includes(placa)) return data;
     if (signal?.aborted) return null;
     if (!state.titles.includes(placa)) return data;
@@ -924,23 +961,25 @@ async function scrapeTitle(placa, signal, { careful = true } = {}) {
     persistResults();
     if (careful && state.holderRecords.has(placa) && !signal?.aborted) {
       try {
-        const review = await scanHolderPublications({
-          titles: [placa], careful: true, signal,
+        const review = await scanWatchedPublications([placa], {
+          careful: true, signal,
           onMatch: applyHolderMatches,
           onIncomplete: (row) => updateHolderReview(row, false),
           onChecked: (row) => updateHolderReview(row, true),
           onProgress: ({ page, checked }) => holderStatus(`Revisión adicional · página ${page} · ${checked} publicaciones.`)
         });
-        const partial = review.incomplete + review.failures;
-        if (partial) {
+        const partial = review.incomplete;
+        if (partial || review.generalIncomplete || review.failures) {
           const current = state.results.get(placa) || {};
           state.results.set(placa, {
             ...current, scanComplete: false,
-            scanWarnings: [...new Set([...(current.scanWarnings || []), `${partial} publicaciones requieren revisión adicional.`])]
+            scanCoverageLimited: current.scanCoverageLimited || review.generalIncomplete > 0 || review.failures > 0,
+            scanWarnings: [...new Set([...(current.scanWarnings || []), ...(partial ? [`${partial} documentos candidatos para esta placa requieren revisión.`] : [])])],
+            scanNotes: [...new Set([...(current.scanNotes || []), ...(review.generalIncomplete ? ['Quedan documentos generales sin verificar para esta placa.'] : [])])]
           });
           persistResults();
         }
-        holderStatus(`Revisión adicional de ${placa} terminada. ${partial} publicaciones requieren revisión.`);
+        holderStatus(`Revisión de ${placa} terminada. ${partial} candidatos pendientes y ${review.generalIncomplete} documentos generales sin verificar.`);
       } catch (error) {
         holderStatus(`La revisión adicional de ${placa} quedó incompleta. ${error.message}`);
         const current = state.results.get(placa) || {};
@@ -1133,27 +1172,35 @@ async function scrapeAll() {
   const carefulTitles = activeTitles.filter((t) => state.holderRecords.has(t) && !state.archivedTitles.has(t));
   if (!state.scanCancelled && carefulTitles.length) {
     try {
-      const grouped = await scanHolderPublications({
-        titles: carefulTitles, careful: true, signal: state.abortController.signal,
+      const candidatesByTitle = new Map(carefulTitles.map((title) => [title, 0]));
+      const grouped = await scanWatchedPublications(carefulTitles, {
+        careful: true, signal: state.abortController.signal,
         onMatch: applyHolderMatches,
-        onIncomplete: (row) => updateHolderReview(row, false),
+        onIncomplete: (row, info) => {
+          updateHolderReview(row, false);
+          for (const title of info?.titles || []) {
+            if (candidatesByTitle.has(title)) candidatesByTitle.set(title, candidatesByTitle.get(title) + 1);
+          }
+        },
         onChecked: (row) => updateHolderReview(row, true),
         onProgress: ({ page, checked }) => holderStatus(`Revisando publicaciones · página ${page} · ${checked} revisadas.`)
       });
-      const partial = grouped.incomplete + grouped.failures;
-      if (partial) errors++;
+      if (grouped.incomplete || grouped.generalIncomplete || grouped.failures) errors++;
       for (const title of carefulTitles) {
         const result = state.results.get(title) || {};
+        const partial = candidatesByTitle.get(title);
         state.results.set(title, {
           ...result,
-          scanComplete: result.scanComplete !== false && partial === 0 && catalogComplete,
-          scanWarnings: [...new Set([...(result.scanWarnings || []), ...(partial ? [`${partial} publicaciones recientes requieren revisión adicional.`] : [])])],
-          scanNotes: [...new Set([...(result.scanNotes || []), 'Revisión adicional para titulares vigilados.'])]
+          scanComplete: result.scanComplete !== false && partial === 0 && !grouped.generalIncomplete && !grouped.failures && catalogComplete,
+          scanCoverageLimited: result.scanCoverageLimited || grouped.generalIncomplete > 0 || grouped.failures > 0,
+          scanWarnings: [...new Set([...(result.scanWarnings || []), ...(partial ? [`${partial} documentos candidatos para esta placa requieren revisión.`] : [])])],
+          scanNotes: [...new Set([...(result.scanNotes || []), 'Revisión adicional para titulares vigilados.',
+            ...(grouped.generalIncomplete ? ['Quedan documentos generales sin verificar para esta placa.'] : [])])]
         });
       }
       persistResults();
       renderHolderUnresolved();
-      holderStatus(`Seguimiento actualizado · ${grouped.checked} publicaciones recientes revisadas. ${partial} requieren revisión adicional. El historial se puede revisar abajo.`);
+      holderStatus(`Seguimiento actualizado · ${grouped.checked} publicaciones revisadas. ${grouped.generalIncomplete} documentos generales sin verificar. El historial se puede revisar abajo.`);
     } catch (error) {
       if (!state.scanCancelled) {
         errors++;
@@ -2036,13 +2083,16 @@ function renderTitleCard(placa, result) {
         if (!totalCount) bodyContent = `<span class="text-slate-400">Sin pendientes en el alcance revisado. Consulta el alcance en el detalle.</span>`;
       }
       if (result.scanComplete === false) {
+        const coverageOnly = result.scanCoverageLimited && !(result.scanWarnings || []).length;
         if (!unresolvedCount) {
           statusClass = 'status-error';
-          statusText = 'Revisión parcial';
+          statusText = coverageOnly ? 'Cobertura limitada' : 'Revisión parcial';
           cardClass = '';
           bodyContent = '';
         }
-        bodyContent += `<p class="mt-2 text-amber-300">Revisión parcial. ${escapeHtml((result.scanWarnings || []).join(' '))} Reintenta la consulta.</p>`;
+        bodyContent += coverageOnly
+          ? '<p class="mt-2 text-amber-300">Quedan documentos generales sin verificar. Consulta el alcance de la búsqueda.</p>'
+          : `<p class="mt-2 text-amber-300">Revisión parcial. ${escapeHtml((result.scanWarnings || []).join(' '))} Reintenta la consulta.</p>`;
       }
     }
   }

@@ -85,3 +85,39 @@ test('la revisión reforzada lee páginas escaneadas y señala las que exceden e
     globalThis.fetch = original;
   }
 });
+
+test('el reintento por placa continúa el OCR y separa documentos generales', async () => {
+  const original = globalThis.fetch;
+  const rows = [
+    { index: 0, type: 'Estado', plates: 'FAF-144', date: '2026-12-24', documentUrl: 'https://www.anm.gov.co/a.pdf' },
+    { index: 1, type: 'Estado', plates: 'ABC-123', date: '2026-12-24', documentUrl: 'https://www.anm.gov.co/b.pdf' }
+  ];
+  let read = 0;
+  const progress = {};
+  globalThis.fetch = async (url, options = {}) => {
+    const body = options.body ? JSON.parse(options.body) : {};
+    let data;
+    if (url.endsWith('/0')) data = { rows: structuredClone(rows), hasNext: false, minYear: 2025 };
+    else if (url.endsWith('/check')) data = { matches: body.index === 0 ? ['FAF-144'] : [], complete: true };
+    else if (url.endsWith('/image-pages')) data = { pages: Array.from({ length: 40 }, (_, i) => i + 1), complete: true, linksComplete: true, documents: [] };
+    else if (url.endsWith('/scan-images')) {
+      assert.ok(body.url.endsWith('a.pdf'));
+      read += body.pages.length;
+      data = { matches: {}, complete: true };
+    } else throw new Error('Ruta inesperada');
+    return { ok: true, json: async () => data };
+  };
+  try {
+    const options = { titles: ['FAF-144'], careful: true, targeted: true, ocrProgress: progress, onMatch: () => {} };
+    const first = await scanHolderPublications(options);
+    assert.equal(first.incomplete, 1);
+    assert.equal(first.generalIncomplete, 1);
+    assert.equal(read, 36);
+    const second = await scanHolderPublications(options);
+    assert.equal(second.incomplete, 0);
+    assert.equal(second.generalIncomplete, 1);
+    assert.equal(read, 40);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
