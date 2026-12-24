@@ -350,6 +350,7 @@
               <button class="subtab-btn" data-mineral="otros" type="button">Otros <span class="rounded-full bg-white/10 px-1.5 py-0.5 text-[10px]" id="count-otr">0</span></button>
             </div>
 
+            <label class="mb-3 inline-flex items-center gap-2 text-sm text-slate-400"><input type="checkbox" id="show-archived-titles" /> Mostrar archivados</label>
             <div class="flex flex-col gap-2" id="titles-list">
               <!-- Dynamically populated -->
             </div>
@@ -768,6 +769,18 @@
           <button class="btn-primary" type="submit">Guardar nombre</button>
         </div>
       </form>
+    </div>
+
+    <div class="modal-overlay fixed inset-0 z-[1250] items-center justify-center bg-black/70 p-4 backdrop-blur-sm" id="title-actions-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="title-actions-heading">
+      <div class="modal-content w-full max-w-sm rounded-3xl border border-line bg-night-700 p-5 shadow-2xl">
+        <h3 id="title-actions-heading" class="text-lg font-bold text-slate-50">Opciones del título</h3>
+        <p id="title-actions-plate" class="mt-1 font-mono text-sm text-slate-400"></p>
+        <div class="mt-4 flex flex-col gap-2">
+          <button class="btn-secondary justify-start" id="title-actions-archive" type="button"><span data-icon="archive" class="h-4 w-4"></span> Archivar título</button>
+          <button class="btn-secondary justify-start text-red-300" id="title-actions-delete" type="button"><span data-icon="trash-2" class="h-4 w-4"></span> Eliminar título</button>
+          <button class="btn-secondary" id="title-actions-cancel" type="button">Cancelar</button>
+        </div>
+      </div>
     </div>
 
     <!-- Confirm Modal -->

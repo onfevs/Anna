@@ -14,7 +14,7 @@ RUN npm run build
 FROM node:24-alpine AS prod-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --omit=optional && npm cache clean --force
+RUN npm ci --omit=dev && npm cache clean --force
 
 # 3) Runtime
 FROM node:24-alpine AS runtime

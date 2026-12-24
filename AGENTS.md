@@ -15,5 +15,7 @@ Antes de trabajar, lee [docs/CONTINUIDAD.md](docs/CONTINUIDAD.md), revisa `git s
 ## Verificación
 
 - Las pruebas automatizadas no dependen de la disponibilidad de la ANM. Cuando cambie el lector, contrasta además el caso de regresión con la fuente oficial si hay acceso a internet.
-- El explorador muestra resultados paginados y revisa texto de PDF. Los límites, la falta de OCR y las fallas de la fuente deben quedar visibles.
+- El lector usa texto y reconocimiento de imágenes de PDF mediante `lib/ocr.js`. Conserva visibles los límites y las fallas de lectura.
+- El caso Estado Cali 114 del 24/12/2026 contiene FAF-143, FAF-144, FAF-14C y GE3-11572X en páginas escaneadas. Verifica también estos casos al modificar el lector.
+- Los títulos archivados conservan su historial en el navegador y quedan fuera del escaneo general. Se restauran desde Mis Títulos.
 - La interfaz usa fuentes locales con licencia OFL y debe funcionar sin solicitudes a servicios de tipografía.

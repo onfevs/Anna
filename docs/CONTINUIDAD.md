@@ -1,5 +1,15 @@
 # Continuidad de ANNA
 
+## Corrección del Estado 114 y archivo de títulos
+
+El Estado 114 de Cali del 24/12/2026 contiene las placas FAF-143, FAF-144 y FAF-14C en la página 4, y GE3-11572X en la 5. El listado oficial solo indica un grupo de titulares y las placas están en imágenes del PDF. El lector incorpora reconocimiento local en español para localizar coincidencias completas y enlazar la página del Estado. La coincidencia exige consultar el documento para confirmar el alcance del requerimiento.
+
+El Dashboard permite mantener presionada una tarjeta o usar su botón de opciones para archivar o eliminar. Archivar conserva el historial en el navegador y excluye el título del escaneo general y de las vistas activas. En Mis Títulos, «Mostrar archivados» permite restaurarlo. Eliminar conserva la confirmación y la opción Deshacer.
+
+La lectura de imágenes requiere recursos de CPU y memoria. Los límites opcionales `OCR_MAX_PAGES_PER_PDF` y `OCR_MAX_DOCUMENTS_PER_SCAN` pueden reducir la cobertura. Los resultados OCR se reutilizan en memoria mientras viva la instancia. Una lectura fallida o insuficiente se comunica como revisión incompleta. En entornos con duración limitada, revisar los tiempos de ejecución antes de desplegar.
+
+La interfaz solicita primero las coincidencias de texto y después procesa imágenes en lotes de hasta tres páginas mediante `POST /api/scan-images`. Comparte las lecturas entre títulos durante el escaneo y permite cancelar la operación. El navegador debe permanecer abierto hasta que termine. La API por placa sin `deferOcr=1` conserva la lectura síncrona para otros clientes.
+
 ## Estado al 24 de diciembre de 2026
 
 Se añadió **Publicaciones ANM** al menú y a la vista de notificaciones. Permite elegir año y mes de publicación, navegar por páginas, buscar dentro de la página y ver fecha, tipo, número, regional, placas, coincidencias con los títulos cargados y enlace al documento oficial.
@@ -12,12 +22,12 @@ El escaneo por placa contrasta también las cinco páginas más recientes del li
 
 ## Cobertura y límites
 
-- No se puede garantizar ausencia de omisiones. La ANM puede cambiar el formato, rechazar consultas o publicar PDF escaneados sin texto. ANNA no realiza OCR.
-- El escaneo por placa tiene límites configurables de páginas, Estados por ámbito y páginas de PDF. La búsqueda de autos considera enlaces identificables por nombre, texto próximo o placa en la URL. Si alcanza un límite o falla una lectura, muestra una revisión incompleta y conserva los resultados previos.
+- No se puede garantizar ausencia de omisiones. La ANM puede cambiar el formato, rechazar consultas o publicar imágenes de baja calidad que el reconocimiento no logre leer.
+- El escaneo por placa tiene límites configurables de páginas, Estados por ámbito y páginas de PDF. La búsqueda de autos considera enlaces identificables por nombre, texto próximo o placa en la URL. Los límites del listado se muestran como alcance limitado en el detalle. Las fallas de lectura se muestran como revisión parcial. Se conservan los resultados previos.
 - El período predeterminado de autos comienza el 1 de enero de `MIN_YEAR`. Los límites efectivos se controlan con `MASS_AUTO_LOOKBACK_DAYS`, `MASS_AUTO_MAX_ESTADO_PDFS`, `MASS_AUTO_REGIONAL_PAGES`, `MAX_MASS_PDF_PAGES` y `MAX_TABLE_PDF_PAGES`. Aumentarlos eleva el tiempo y consumo de memoria. Vercel tiene límite de duración por función.
 - El explorador compara la tabla y el texto de los PDF oficiales. Revisa hasta 25 autos vinculados por documento y marca «Sin verificar» si hay errores, páginas sin texto o límites. La coincidencia positiva se conserva aunque el resto quede incompleto.
 - La búsqueda de la interfaz filtra únicamente la página visible. El botón siguiente recorre el mes. El listado se ordena según la fuente oficial.
-- Para cobertura histórica exhaustiva o grandes volúmenes, queda pendiente diseñar un índice persistente con tareas en segundo plano y OCR. Revisar manualmente la fuente oficial cuando el resultado indique revisión incompleta.
+- Para cobertura histórica exhaustiva o grandes volúmenes, queda pendiente diseñar un índice persistente con tareas en segundo plano. Revisar manualmente la fuente oficial cuando el resultado indique revisión incompleta.
 
 ## Arquitectura y datos
 

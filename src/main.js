@@ -50,6 +50,8 @@ const state = {
   abortController: null,
   resolvedNotifications: new Set(),
   pinnedTitles: new Set(),
+  archivedTitles: new Set(),
+  showArchivedTitles: false,
   scanHistory: [],
   lastScanAt: '',
   modalPlaca: null,
@@ -58,6 +60,7 @@ const state = {
 };
 let publicationsController;
 let editingMineTitle = null;
+let actionTitle = null;
 
 function persistMineNames() {
   try {
@@ -133,6 +136,8 @@ function loadPersistedResults() {
     if (savedPinned) {
       state.pinnedTitles = new Set(JSON.parse(savedPinned));
     }
+    const savedArchived = localStorage.getItem('anna_archived');
+    if (savedArchived) state.archivedTitles = new Set(JSON.parse(savedArchived));
 
     const savedHistory = localStorage.getItem('anna_scan_history');
     if (savedHistory) {
@@ -153,6 +158,7 @@ function persistResults() {
     localStorage.setItem('anna_results', JSON.stringify(obj));
     localStorage.setItem('anna_resolved', JSON.stringify([...state.resolvedNotifications]));
     localStorage.setItem('anna_pinned', JSON.stringify([...state.pinnedTitles]));
+    localStorage.setItem('anna_archived', JSON.stringify([...state.archivedTitles]));
   } catch (e) {
     console.error('Error persisting results:', e);
   }
@@ -364,7 +370,9 @@ function extractNotificationLinks(notif) {
 
   const massUrl = notif['Auto Masivo_url'] || notif['Auto_Masivo_url'] || notif['Auto masivo_url'] || '';
   const directAutoUrl = notif['Auto Parme (Directo)_url'] || notif['Auto Parme (Directo)'] || '';
-  const estadoUrl = notif['Documento_url'] || notif['Documento_URL'] || '';
+  const baseEstadoUrl = notif['Documento_url'] || notif['Documento_URL'] || '';
+  const firstPage = Number(String(notif['Página del PDF'] || '').split(',')[0]);
+  const estadoUrl = baseEstadoUrl && firstPage > 0 ? `${baseEstadoUrl}#page=${firstPage}` : baseEstadoUrl;
 
   if (massUrl) add(massUrl, 'Abrir auto masivo (PDF)', 'Auto masivo (PDF)', 'mass', 1);
   if (directAutoUrl) add(directAutoUrl, 'Abrir auto (PDF)', 'Auto directo (PDF)', 'auto', 2);
@@ -424,6 +432,91 @@ function renderNotificationLinksHtml(notif, { compact = false } = {}) {
 // ═══════════════════════════════════════
 
 let newlyDiscovered = [];
+const imageReadCache = new Map();
+const imageReadQueue = [];
+let activeImageReads = 0;
+
+function queueImageRead(task) {
+  return new Promise((resolve, reject) => {
+    const run = () => {
+      activeImageReads++;
+      Promise.resolve().then(task).then(resolve, reject).finally(() => {
+        activeImageReads--;
+        imageReadQueue.shift()?.();
+      });
+    };
+    if (activeImageReads < 2) run();
+    else imageReadQueue.push(run);
+  });
+}
+
+function readImageCandidate(candidate, titles, signal) {
+  const key = JSON.stringify([candidate.url, candidate.pages, titles]);
+  const cached = imageReadCache.get(key);
+  if (cached && Date.now() - cached.at < 10 * 60_000) return cached.promise;
+  const promise = (async () => {
+    const matches = Object.create(null);
+    let complete = true;
+    for (let i = 0; i < candidate.pages.length; i += 3) {
+      const pages = candidate.pages.slice(i, i + 3);
+      const res = await queueImageRead(() => {
+        if (signal?.aborted) throw new DOMException('Escaneo cancelado', 'AbortError');
+        return fetch(`${API_BASE}/scan-images`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: candidate.url, pages, titles }),
+          signal
+        });
+      });
+      if (!res.ok) throw new Error(`Lectura de imágenes falló (${res.status})`);
+      const result = await res.json();
+      complete = complete && result.complete;
+      for (const [title, foundPages] of Object.entries(result.matches || {})) {
+        (matches[title] ||= []).push(...foundPages);
+      }
+    }
+    return { matches, complete };
+  })();
+  imageReadCache.set(key, { at: Date.now(), promise });
+  promise.catch(() => imageReadCache.delete(key));
+  if (imageReadCache.size > 500) imageReadCache.delete(imageReadCache.keys().next().value);
+  return promise;
+}
+
+async function addImageNotifications(data, placa, signal) {
+  const candidates = data.imageCandidates;
+  delete data.imageCandidates;
+  if (!Array.isArray(candidates) || !candidates.length) return;
+  const titles = [...new Set([...state.titles.filter((t) => !state.archivedTitles.has(t)), placa])];
+  const warnings = new Set(data.scanWarnings || []);
+  const notifications = Array.isArray(data.notifications) ? data.notifications : [];
+  await Promise.all(candidates.map(async (candidate) => {
+    try {
+      const { matches, complete } = await readImageCandidate(candidate, titles, signal);
+      if (!complete) warnings.add('Algunas imágenes requieren revisión manual.');
+      if (!matches[placa]?.length) return;
+      const notification = {
+        'Fecha de publicación': candidate.date,
+        'Placa título minero': placa,
+        'Tipo notificación': 'Estado',
+        'Número': candidate.number,
+        'Punto atención regional': candidate.regional,
+        Documento_url: candidate.url,
+        'Página del PDF': matches[placa].join(', '),
+        'Resumen (Resuelve)': 'Placa localizada en una página escaneada. Verifica el requerimiento en el Estado oficial.'
+      };
+      if (!notifications.some((n) => n.Documento_url === candidate.url)) notifications.push(notification);
+    } catch (error) {
+      if (signal?.aborted) return;
+      console.warn('No se pudo leer una imagen del Estado', error);
+      warnings.add('No se pudieron leer todas las imágenes de los Estados.');
+    }
+  }));
+  data.notifications = notifications.sort((a, b) =>
+    String(b['Fecha de publicación'] || '').localeCompare(String(a['Fecha de publicación'] || '')));
+  data.scanWarnings = [...warnings];
+  if (warnings.size) data.scanComplete = false;
+}
 
 function toggleResolveNotification(id, options = {}) {
   const { silent = false, refresh = true } = options;
@@ -459,6 +552,37 @@ function refreshAfterDataChange({ modal = true } = {}) {
   if (modal && state.modalPlaca && isOverlayVisible(document.getElementById('detail-modal'))) {
     renderTitleDetail(state.modalPlaca, { preserveScroll: true });
   }
+}
+
+function setTitleArchived(placa, archived) {
+  if (!state.titles.includes(placa)) return;
+  if (archived) state.archivedTitles.add(placa);
+  else state.archivedTitles.delete(placa);
+  persistResults();
+  refreshAfterDataChange();
+}
+
+function toggleTitleArchive(placa) {
+  const archived = !state.archivedTitles.has(placa);
+  setTitleArchived(placa, archived);
+  showToast(archived ? `${placa} archivado. Se conserva su historial.` : `${placa} restaurado`, 'info', {
+    actionLabel: 'Deshacer',
+    onAction: () => setTitleArchived(placa, !archived)
+  });
+}
+
+function openTitleActions(placa) {
+  if (!state.titles.includes(placa)) return;
+  actionTitle = placa;
+  document.getElementById('title-actions-plate').textContent = placa;
+  const archive = document.getElementById('title-actions-archive');
+  archive.textContent = state.archivedTitles.has(placa) ? 'Restaurar título' : 'Archivar título';
+  openOverlay(document.getElementById('title-actions-modal'), { focusSelector: '#title-actions-archive' });
+}
+
+function closeTitleActions() {
+  actionTitle = null;
+  closeOverlay(document.getElementById('title-actions-modal'));
 }
 
 async function fetchTitles() {
@@ -553,10 +677,10 @@ async function saveTitles(titles) {
   }
 }
 
-async function scrapeTitle(placa) {
+async function scrapeTitle(placa, signal) {
   try {
     // Cache buster to ensure fresh data
-    const res = await fetch(`${API_BASE}/scrape/${encodeURIComponent(placa)}?fresh=1&_t=${Date.now()}`);
+    const res = await fetch(`${API_BASE}/scrape/${encodeURIComponent(placa)}?fresh=1&deferOcr=1&_t=${Date.now()}`, { signal });
     if (!res.ok) {
       throw new Error(`Backend off line o error del servidor (${res.status})`);
     }
@@ -572,6 +696,10 @@ async function scrapeTitle(placa) {
     } catch (e) {
       throw new Error('Respuesta inválida del servidor (no es JSON)');
     }
+    if (!state.titles.includes(placa)) return data;
+    await addImageNotifications(data, placa, signal);
+    if (signal?.aborted) return null;
+    if (!state.titles.includes(placa)) return data;
 
     // Merge existing user config and handle 'NEW' badge tracking
     const existing = state.results.get(placa) || {};
@@ -640,6 +768,7 @@ async function scrapeTitle(placa) {
     persistResults();
     return data;
   } catch (error) {
+    if (signal?.aborted) return null;
     console.error(`Error scraping ${placa}:`, error);
     const existing = state.results.get(placa) || {};
     const errorResult = {
@@ -745,14 +874,16 @@ async function notifyScanResults(newCount) {
 
 async function scrapeAll() {
   if (state.isScanning) return;
-  if (state.titles.length === 0) {
-    showToast('Agrega al menos un título antes de escanear.', 'info');
+  const activeTitles = state.titles.filter((title) => !state.archivedTitles.has(title));
+  if (activeTitles.length === 0) {
+    showToast('Agrega o restaura un título antes de escanear.', 'info');
     return;
   }
 
   state.isScanning = true;
+  state.abortController = new AbortController();
   state.scanCancelled = false;
-  state.scanProgress = { current: 0, total: state.titles.length };
+  state.scanProgress = { current: 0, total: activeTitles.length };
   state.scanningTitles = new Set();
   newlyDiscovered = [];
 
@@ -763,30 +894,35 @@ async function scrapeAll() {
   updateScanButton(true);
   renderTitlesGrid();
 
-  const total = state.titles.length;
+  const total = activeTitles.length;
   let nextIndex = 0;
   let completed = 0;
   let errors = 0;
   const concurrency = Math.min(4, Math.max(1, total));
 
   const worker = async () => {
-    while (state.isScanning) {
+    while (state.isScanning && !state.scanCancelled) {
       const idx = nextIndex++;
       if (idx >= total) return;
 
-      const title = state.titles[idx];
+      const title = activeTitles[idx];
+      if (state.archivedTitles.has(title) || !state.titles.includes(title)) {
+        completed++;
+        state.scanProgress.current = completed;
+        continue;
+      }
       state.scanningTitles.add(title);
       updateProgressUI(title);
       renderTitlesGrid();
 
-      const data = await scrapeTitle(title);
+      const data = await scrapeTitle(title, state.abortController.signal);
       if (data?.error || data?.scanComplete === false) errors++;
       completed++;
       state.scanProgress.current = completed;
       state.scanningTitles.delete(title);
 
-      if (!state.isScanning) return;
-      updateProgressUI(state.titles[nextIndex] || title);
+      if (!state.isScanning || state.scanCancelled) return;
+      updateProgressUI(activeTitles[nextIndex] || title);
       renderTitlesGrid();
       updateStats();
     }
@@ -799,6 +935,7 @@ async function scrapeAll() {
   state.scanProgress.current = completed;
   state.isScanning = false;
   state.scanCancelled = false;
+  state.abortController = null;
 
   hideProgress();
   updateScanButton(false);
@@ -849,7 +986,7 @@ async function scrapeAll() {
 function cancelScan() {
   if (!state.isScanning) return;
   state.scanCancelled = true;
-  state.isScanning = false;
+  state.abortController?.abort();
   showToast('Cancelando escaneo...', 'info');
 }
 
@@ -887,6 +1024,7 @@ function getUnresolvedCount(result, placa) {
 function getAlertCount() {
   let count = 0;
   state.results.forEach((result, placa) => {
+    if (state.archivedTitles.has(placa)) return;
     if (getUnresolvedCount(result, placa) > 0) count++;
   });
   return count;
@@ -895,6 +1033,7 @@ function getAlertCount() {
 function getTotalUnresolvedNotificationsCount() {
   let count = 0;
   state.results.forEach((result, placa) => {
+    if (state.archivedTitles.has(placa)) return;
     count += getUnresolvedCount(result, placa);
   });
   return count;
@@ -903,7 +1042,8 @@ function getTotalUnresolvedNotificationsCount() {
 function getCleanCount() {
   let count = 0;
   state.results.forEach((result, placa) => {
-    if (!isScannedResult(result) || result.error) return;
+    if (state.archivedTitles.has(placa)) return;
+    if (!isScannedResult(result) || result.error || result.scanComplete === false || result.scanNotes?.length) return;
     if (state.notifYearFilter && getFilteredNotifications(result, placa).length === 0) return;
     if (getUnresolvedCount(result, placa) === 0) count++;
   });
@@ -913,6 +1053,7 @@ function getCleanCount() {
 function getPendingCount() {
   let pending = 0;
   state.titles.forEach((placa) => {
+    if (state.archivedTitles.has(placa)) return;
     if (!isScannedResult(state.results.get(placa))) pending++;
   });
   return pending;
@@ -922,6 +1063,7 @@ function getResolvedPercentage() {
   let totalNotifs = 0;
   let resolvedNotifs = 0;
   state.results.forEach((result, placa) => {
+    if (state.archivedTitles.has(placa)) return;
     if (result && result.notifications) {
       const notifications = getFilteredNotifications(result, placa);
       totalNotifs += notifications.length;
@@ -1090,7 +1232,7 @@ function updateStats() {
     const el = document.getElementById(id);
     if (el) el.textContent = value;
   };
-  setText('stat-total-value', state.titles.length);
+  setText('stat-total-value', state.titles.filter((title) => !state.archivedTitles.has(title)).length);
   setText('stat-alerts-value', getAlertCount());
   setText('stat-clean-value', getCleanCount());
   setText('stat-pending-value', getPendingCount());
@@ -1253,6 +1395,7 @@ function renderActiveFilterChips() {
 function getAttentionItems() {
   const items = [];
   state.titles.forEach((placa) => {
+    if (state.archivedTitles.has(placa)) return;
     const result = state.results.get(placa);
     if (!result || result.error) return;
     const visible = getFilteredNotifications(result, placa);
@@ -1341,7 +1484,7 @@ function renderTitlesGrid() {
   const filterEtapa = state.dashboardEtapa;
   const dashboardYear = state.notifYearFilter;
 
-  let baseTitles = [...state.titles];
+  let baseTitles = state.titles.filter((title) => !state.archivedTitles.has(title));
 
   baseTitles = baseTitles.filter((t) => {
     const r = state.results.get(t) || {};
@@ -1417,7 +1560,7 @@ function renderTitlesGrid() {
     const visible = result?.hasNotifications ? getFilteredNotifications(result, title) : [];
     const unresolved = getUnresolvedCount(result, title);
     if (result?.hasNotifications && unresolved > 0) counts.alerts++;
-    if (scanned && !result.error && unresolved === 0) counts.clean++;
+    if (scanned && !result.error && result.scanComplete !== false && !result.scanNotes?.length && unresolved === 0) counts.clean++;
     if (result?.hasNotifications && result.notifications && visible.some((n) => state.resolvedNotifications.has(getNotificationId({ ...n, placa: title })))) {
       counts.resolved++;
     }
@@ -1432,7 +1575,7 @@ function renderTitlesGrid() {
       const result = state.results.get(title);
       const visible = result?.hasNotifications ? getFilteredNotifications(result, title) : [];
       if (filter === 'alerts') return Boolean(result?.hasNotifications && getUnresolvedCount(result, title) > 0);
-      if (filter === 'clean') return Boolean(isScannedResult(result) && !result.error && getUnresolvedCount(result, title) === 0);
+      if (filter === 'clean') return Boolean(isScannedResult(result) && !result.error && result.scanComplete !== false && !result.scanNotes?.length && getUnresolvedCount(result, title) === 0);
       if (filter === 'pending') return !isScannedResult(result);
       if (filter === 'resolved') {
         return Boolean(result?.hasNotifications && result.notifications &&
@@ -1444,7 +1587,7 @@ function renderTitlesGrid() {
 
   const resultCountEl = document.getElementById('titles-result-count');
   if (resultCountEl) {
-    const parts = [`Mostrando ${filteredTitles.length} de ${state.titles.length} títulos`];
+    const parts = [`Mostrando ${filteredTitles.length} de ${state.titles.filter((t) => !state.archivedTitles.has(t)).length} títulos`];
     if (state.notifYearFilter) parts.push(`Año ${state.notifYearFilter}`);
     if (state.notifMonthFilter) parts.push(new Date(2026, Number(state.notifMonthFilter) - 1, 1).toLocaleDateString('es-CO', { month: 'long' }));
     if (state.dashboardMineral) parts.push(MINERAL_FILTER_LABELS[state.dashboardMineral] || state.dashboardMineral);
@@ -1460,7 +1603,9 @@ function renderTitlesGrid() {
   );
 
   if (filteredTitles.length === 0) {
-    const emptyMessage = state.titles.length === 0
+    const emptyMessage = state.titles.length > 0 && baseTitles.length === 0 && state.archivedTitles.size > 0
+      ? 'Todos los títulos están archivados. Puedes restaurarlos en Mis Títulos.'
+      : state.titles.length === 0
       ? 'Aún no tienes títulos registrados. Agrégalos en Mis Títulos.'
       : hasActiveFilters
         ? 'No hay títulos que coincidan con los filtros seleccionados.'
@@ -1505,7 +1650,35 @@ function bindGridActions(grid) {
   });
 
   grid.querySelectorAll('.title-card:not(.skeleton-card)').forEach((card) => {
+    let pressTimer;
+    let startPoint;
+    let suppressClick = false;
+    const cancelPress = () => {
+      clearTimeout(pressTimer);
+      startPoint = null;
+    };
+    card.addEventListener('pointerdown', (e) => {
+      if (!e.isPrimary || e.button !== 0 || e.target.closest('button, a')) return;
+      suppressClick = false;
+      startPoint = { x: e.clientX, y: e.clientY };
+      pressTimer = setTimeout(() => {
+        suppressClick = true;
+        openTitleActions(card.dataset.placa);
+      }, 550);
+    });
+    card.addEventListener('pointermove', (e) => {
+      if (startPoint && Math.hypot(e.clientX - startPoint.x, e.clientY - startPoint.y) > 12) cancelPress();
+    });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach((name) => card.addEventListener(name, cancelPress));
+    card.addEventListener('contextmenu', (e) => {
+      if (e.target.closest('button, a')) return;
+      e.preventDefault();
+      cancelPress();
+      suppressClick = true;
+      openTitleActions(card.dataset.placa);
+    });
     card.addEventListener('click', (e) => {
+      if (suppressClick) { suppressClick = false; return; }
       if (e.target.closest('.card-action-btn') || e.target.closest('[data-empty-action]')) return;
       const placa = card.dataset.placa;
       if (placa) showTitleDetail(placa);
@@ -1517,6 +1690,13 @@ function bindGridActions(grid) {
         const placa = card.dataset.placa;
         if (placa) showTitleDetail(placa);
       }
+    });
+  });
+
+  grid.querySelectorAll('.title-options-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openTitleActions(btn.dataset.placa);
     });
   });
 
@@ -1619,10 +1799,20 @@ function renderTitleCard(placa, result) {
           bodyContent = `<span class="inline-flex items-center gap-1.5 font-medium text-emerald-300">${icon('circle-check', 'h-3.5 w-3.5')} Sin notificaciones pendientes</span>`;
         }
       }
+      if (!unresolvedCount && result.scanNotes?.length) {
+        statusClass = 'status-pending';
+        statusText = 'Alcance limitado';
+        cardClass = '';
+        bodyContent = `<span class="text-slate-400">Sin pendientes en el alcance revisado. Consulta el alcance en el detalle.</span>`;
+      }
       if (result.scanComplete === false) {
-        statusClass = 'status-error';
-        statusText = 'Revisión incompleta';
-        bodyContent += `<p class="mt-2 text-amber-300">El escaneo quedó incompleto. Reintenta la consulta. ${escapeHtml((result.scanWarnings || []).join(' '))}</p>`;
+        if (!unresolvedCount) {
+          statusClass = 'status-error';
+          statusText = 'Revisión parcial';
+          cardClass = '';
+          bodyContent = '';
+        }
+        bodyContent += `<p class="mt-2 text-amber-300">Revisión parcial. ${escapeHtml((result.scanWarnings || []).join(' '))} Reintenta la consulta.</p>`;
       }
     }
   }
@@ -1671,6 +1861,9 @@ function renderTitleCard(placa, result) {
         </div>
         <div class="flex shrink-0 flex-col items-end gap-1.5">
           <div class="flex items-center gap-1">
+            <button class="card-action-btn title-options-btn" data-placa="${placaSafe}" type="button" title="Opciones del título" aria-label="Opciones de ${placaSafe}">
+              ${icon('more-horizontal', 'h-4 w-4')}
+            </button>
             <button class="pin-btn inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition hover:bg-white/5 ${isPinned ? 'text-brand-light opacity-100' : 'text-slate-400 opacity-50 hover:opacity-100'}" data-placa="${placaSafe}" type="button" title="${isPinned ? 'Desfijar' : 'Fijar al inicio'}" aria-label="${isPinned ? 'Desfijar' : 'Fijar al inicio'}" aria-pressed="${isPinned}">
               ${icon('pin', 'h-4 w-4')}
             </button>
@@ -1705,6 +1898,7 @@ function renderTitlesList() {
   let aplicacionesCount = 0;
 
   const filteredByTab = state.titles.filter((title) => {
+    if (!state.showArchivedTitles && state.archivedTitles.has(title)) return false;
     const result = state.results.get(title);
     const tipo = (result?.tipo || 'Título').toLowerCase();
     if (tipo === 'aplicación') aplicacionesCount++;
@@ -1777,6 +1971,7 @@ function renderTitlesList() {
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-2">
           <span class="font-mono text-sm font-semibold text-slate-100">${titleSafe}</span>
+          ${state.archivedTitles.has(title) ? '<span class="badge badge-neutral">Archivado</span>' : ''}
           <button class="toggle-tipo-btn" data-placa="${titleSafe}" data-tipo="${tipoSafe}" type="button" title="Cambiar a ${tipo.toLowerCase() === 'aplicación' ? 'Título' : 'Aplicación'}">
             ${tipoSafe} ${icon('refresh-cw', 'h-3 w-3')}
           </button>
@@ -1792,6 +1987,7 @@ function renderTitlesList() {
           <button class="assign-min-btn inline-flex min-h-9 cursor-pointer items-center justify-center rounded-lg border px-2.5 text-[11px] font-semibold transition sm:min-h-0 sm:rounded-md sm:px-1.5 sm:py-0.5 sm:text-[10px] ${isOtros ? 'border-slate-300 bg-slate-300 text-black' : 'border-slate-500/50 bg-transparent text-slate-400 hover:bg-white/5'}" data-placa="${titleSafe}" data-mineral="otros" type="button" title="Asignar a Otros">Otr</button>
         </div>
         <div class="ml-auto flex items-center gap-1.5 sm:ml-0">
+          <button class="archive-title-btn btn-secondary" data-placa="${titleSafe}" type="button">${state.archivedTitles.has(title) ? 'Restaurar' : 'Archivar'}</button>
           <button class="mine-name-edit btn-secondary" data-placa="${titleSafe}" type="button" aria-label="Editar nombre de mina de ${titleSafe}">Nombre de mina</button>
           <button class="card-action-btn card-scan-btn" data-placa="${titleSafe}" type="button" title="Escanear" aria-label="Escanear ${titleSafe}">
             ${icon('refresh-cw', 'h-4 w-4')}
@@ -1806,6 +2002,9 @@ function renderTitlesList() {
   }).join('');
 
   // Eventos de la lista
+  list.querySelectorAll('.archive-title-btn').forEach((btn) => {
+    btn.addEventListener('click', () => toggleTitleArchive(btn.dataset.placa));
+  });
   list.querySelectorAll('.mine-name-edit').forEach((btn) => {
     btn.addEventListener('click', () => openMineNameEditor(btn.dataset.placa));
   });
@@ -1968,6 +2167,7 @@ async function removeTitle(placa) {
 
   const removedResult = state.results.get(placa);
   const removedName = state.mineNames.get(placa);
+  const wasArchived = state.archivedTitles.delete(placa);
   let snapshot = null;
   try {
     snapshot = removedResult ? JSON.parse(JSON.stringify(removedResult)) : null;
@@ -1994,6 +2194,7 @@ async function removeTitle(placa) {
       state.titles.splice(restoreIndex, 0, placa);
       if (snapshot) state.results.set(placa, snapshot);
       if (removedName !== undefined) state.mineNames.set(placa, removedName);
+      if (wasArchived) state.archivedTitles.add(placa);
       persistMineNames();
       refreshAfterDataChange({ modal: false });
       await saveTitles(state.titles);
@@ -2227,6 +2428,7 @@ function enrichNotification(notif, placa, result) {
 function getAllEnrichedNotificationsInYear() {
   const all = [];
   state.results.forEach((result, placa) => {
+    if (state.archivedTitles.has(placa)) return;
     if (!result?.hasNotifications || !Array.isArray(result.notifications)) return;
     getFilteredNotifications(result, placa).forEach((notif) => {
       all.push(enrichNotification(notif, placa, result));
@@ -2445,6 +2647,7 @@ function renderNotifications() {
   if (!list) return;
 
   const incomplete = state.titles.filter((title) => {
+    if (state.archivedTitles.has(title)) return false;
     const result = state.results.get(title);
     return result?.error || result?.scanComplete === false;
   }).length;
@@ -2870,6 +3073,10 @@ function renderDetailSummaryTab(placa, result, visible, allCount) {
   }
 
   html += renderDetailStatsGrid(stats);
+
+  if (result.scanNotes?.length) {
+    html += `<div class="modal-section"><h4>Alcance de la búsqueda</h4><p>${escapeHtml(result.scanNotes.join(' '))}</p></div>`;
+  }
 
   if (result.error) {
     html += `
@@ -3467,7 +3674,7 @@ function closeHelpModal() {
 }
 
 function getTopVisibleModal() {
-  const ids = ['mine-name-modal', 'confirm-modal', 'help-modal', 'install-modal', 'detail-modal'];
+  const ids = ['mine-name-modal', 'confirm-modal', 'title-actions-modal', 'help-modal', 'install-modal', 'detail-modal'];
   for (const id of ids) {
     const el = document.getElementById(id);
     if (isOverlayVisible(el)) return el;
@@ -3476,6 +3683,11 @@ function getTopVisibleModal() {
 }
 
 function closeTopModal() {
+  const actions = document.getElementById('title-actions-modal');
+  if (isOverlayVisible(actions)) {
+    closeTitleActions();
+    return true;
+  }
   const mineName = document.getElementById('mine-name-modal');
   if (isOverlayVisible(mineName)) {
     closeMineNameEditor();
@@ -3784,19 +3996,25 @@ async function handleBulkImportFile(file) {
   }
 
   let importedNames = 0;
+  let importedArchives = 0;
   for (const [placa, conf] of Object.entries(configs)) {
     const name = cleanMineName(conf?.nombreMina);
     if (name && !getMineName(placa)) {
       state.mineNames.set(placa, name);
       importedNames++;
     }
+    if (conf?.archivado === true && state.titles.includes(placa) && !state.archivedTitles.has(placa)) {
+      state.archivedTitles.add(placa);
+      importedArchives++;
+    }
   }
   if (importedNames) persistMineNames();
+  if (importedArchives) persistResults();
 
   if (added.length === 0) {
-    if (importedNames) {
+    if (importedNames || importedArchives) {
       refreshAfterDataChange();
-      showToast(`${importedNames} nombre(s) de mina importado(s)`, 'success');
+      showToast('Configuración de títulos importada', 'success');
       return;
     }
     showToast('No se encontraron títulos nuevos válidos', 'info');
@@ -3843,7 +4061,8 @@ function exportTitlesBackup() {
       tipo: res.tipo,
       mineral: res.mineral,
       titular: res.titular,
-      nombreMina: getMineName(placa)
+      nombreMina: getMineName(placa),
+      archivado: state.archivedTitles.has(placa)
     };
   });
   downloadTextFile('anna_titulos_backup.json', JSON.stringify(exportData, null, 2), 'application/json;charset=utf-8');
@@ -4003,6 +4222,24 @@ function bindEvents() {
   });
 
   // Gestión de títulos
+  document.getElementById('show-archived-titles')?.addEventListener('change', (e) => {
+    state.showArchivedTitles = e.target.checked;
+    renderTitlesList();
+  });
+  document.getElementById('title-actions-cancel')?.addEventListener('click', closeTitleActions);
+  document.getElementById('title-actions-modal')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeTitleActions();
+  });
+  document.getElementById('title-actions-archive')?.addEventListener('click', () => {
+    const placa = actionTitle;
+    closeTitleActions();
+    if (placa) toggleTitleArchive(placa);
+  });
+  document.getElementById('title-actions-delete')?.addEventListener('click', () => {
+    const placa = actionTitle;
+    closeTitleActions();
+    if (placa) confirmRemoveTitle(placa);
+  });
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.currentTitlesTab = btn.dataset.tab || 'titulos';
