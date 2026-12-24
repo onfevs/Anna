@@ -155,6 +155,21 @@ test('los días hábiles explícitos consideran festivos y los calendario trasla
   assert.doesNotMatch(calendar.html, /días hábiles/);
 });
 
+test('detecta el plazo de requerimientos por estado como FG2-083', () => {
+  const text = 'ARTÍCULO PRIMERO. - REQUERIR a la sociedad proponente ANGLOGOLD ASHANTI COLOMBIA S.A. S. identificada con NIT. No. 830127076-7 actualmente denominada MINEROS TOLIMA S.A.S. , para que dentro del término perentorio de TREINTA (30) DÍAS , contados a partir del día siguiente a la notificación por estado del presente acto administrativo, AJUSTE EL ÁREA, “para eliminar todas las celdas que presenten superposición con el título ARE-THV-08011X en once (11) celdas”.';
+  const { terms } = analyzeDisposition(text);
+  assert.deepEqual(terms, [{ amount: 30, unit: 'day', kind: '', basis: 'notification-next' }]);
+  const summary = buildDeadlineSummary({
+    terms,
+    publicationDate: '2026-10-02',
+    isStateNotification: true,
+    today: '2026-12-24'
+  });
+  assert.match(summary.html, /<strong>Plazo detectado:<\/strong> 30 días desde el día siguiente a la publicación del 02 de oct de 2026\./);
+  assert.match(summary.html, /Si son <strong>días calendario<\/strong>: <span class="overdue">¡Vencido!<\/span> \(era el 02 de nov de 2026\)\./);
+  assert.match(summary.html, /La notificación por estado se entiende surtida el día de publicación \(ANM\)\./);
+});
+
 test('el plazo cuenta desde el día siguiente cuando el texto lo indica', () => {
   const summary = buildDeadlineSummary({
     terms: [{ amount: 5, unit: 'day', kind: '', basis: 'notification-next' }],

@@ -2774,9 +2774,12 @@ function renderActionBox(notif, summaryData, isResolved) {
       : summaryData.type === 'info'
         ? 'info'
         : 'clock';
+  const deadlineHtml = summaryData.deadlineHtml
+    ? `<div class="deadline-note">${summaryData.deadlineHtml}</div>`
+    : '';
   const body = isResolved
-    ? '<div>Marcada como resuelta en ANNA. El análisis del documento sigue disponible abajo.</div>'
-    : `<div>${summaryData.headline}</div>${summaryData.deadlineHtml ? `<div class="deadline-note">${summaryData.deadlineHtml}</div>` : ''}`;
+    ? `<div>Marcada como resuelta en ANNA. El análisis del documento sigue disponible abajo.</div>${deadlineHtml}`
+    : `<div>${summaryData.headline}</div>${deadlineHtml}`;
   return `
     <div class="notif-action-box ${boxClass}">
       <span class="notif-action-label">${icon(iconName, 'h-3.5 w-3.5')} ${escapeHtml(label)}</span>
