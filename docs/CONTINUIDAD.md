@@ -1,5 +1,9 @@
 # Continuidad de ANNA
 
+## Importación de listas ordenadas
+
+La opción Importar de Mis Títulos acepta respaldos JSON versión 2.0 y CSV. Para un TXT con más de 16 códigos separados por comas o espacios, solicita confirmar que los últimos 16 se clasifiquen como títulos y los anteriores como aplicaciones. Conserva las notificaciones existentes y actualiza los tipos de los códigos incluidos. La lista privada preparada para el usuario se guarda en un archivo `anna_titulos_backup*.json` ignorado por Git.
+
 ## Seguimiento por titular
 
 Se incorporó el seguimiento de SOCIEDAD EXPLORACIONES NORTHERN COLOMBIA S.A.S. (47999) y MINERALES CAMINO REAL SAS (63480). `lib/holders.js` consulta las capas públicas de la ANM [Títulos mineros](https://gisanm.anm.gov.co/server/rest/services/Hosted/Titulos_mineros/FeatureServer/0) y [Solicitudes](https://gisanm.anm.gov.co/server/rest/services/Hosted/Solicitudes_ARES_ANNA/FeatureServer/0). Al verificar en vivo se encontraron 23 títulos y 23 solicitudes del primer titular y 41 solicitudes del segundo. Los conteos cambian con la fuente. Son registros públicos vigentes disponibles en esas capas, sin garantía de incluir expedientes históricos o todavía no publicados.

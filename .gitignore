@@ -17,6 +17,8 @@ screenshots/
 .env.*
 !.env.example
 anna_titulos_backup*.json
+anna_titulos_backup*.csv
+anna_titulos_backup*.txt
 
 # Editor directories and files
 .vscode/*

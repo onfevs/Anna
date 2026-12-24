@@ -18,6 +18,7 @@ import { initPublications } from './publications.js';
 import { cleanMineName, loadMineNames, MINE_NAMES_KEY } from './mine-names.js';
 import { scanHolderPublications } from './holder-monitor.js';
 import { identifyHolder, matchLoadedHolders } from './holder-identity.js';
+import { parseOrderedTitleList } from './title-import.js';
 
 const API_BASE = '/api';
 const ANM_NOTIFICATIONS_URL = 'https://www.anm.gov.co/notificaciones-por-avisos';
@@ -4216,6 +4217,26 @@ async function handleBulkImportFile(file) {
     return;
   }
 
+  let orderedList = null;
+  if (/\.txt$/i.test(file.name)) {
+    try {
+      orderedList = parseOrderedTitleList(content);
+    } catch (error) {
+      showToast(error.message, 'error');
+      return;
+    }
+    if (orderedList) {
+      const applications = orderedList.titles.length - 16;
+      const confirmed = await confirmAction({
+        title: 'Importar lista ordenada',
+        message: `Se importarán ${applications} aplicaciones y los últimos 16 códigos como títulos. Se actualizará el tipo de las placas existentes incluidas en la lista.`,
+        confirmText: 'Importar lista',
+        tone: 'primary'
+      });
+      if (!confirmed) return;
+    }
+  }
+
   const existingUpper = new Set(state.titles.map((t) => String(t).toUpperCase()));
   const added = [];
   const configs = {};
@@ -4228,11 +4249,9 @@ async function handleBulkImportFile(file) {
     return true;
   };
 
-  let parsedJson = null;
-  try {
-    parsedJson = JSON.parse(content);
-  } catch {
-    parsedJson = null;
+  let parsedJson = orderedList;
+  if (!parsedJson) {
+    try { parsedJson = JSON.parse(content); } catch { parsedJson = null; }
   }
 
   if (Array.isArray(parsedJson)) {
@@ -4250,12 +4269,28 @@ async function handleBulkImportFile(file) {
     });
   } else {
     const lines = content.split(/[\r\n]+/).filter((l) => l.trim());
+    const changedTypes = lines.map((line) => line.split(/[,;\t]/).map((c) => c.trim()))
+      .filter(([code, , type]) => existingUpper.has(code?.toUpperCase()) &&
+        ['Título', 'Aplicación'].includes(type) &&
+        (state.results.get(code.toUpperCase())?.tipo || 'Título') !== type);
+    if (changedTypes.length) {
+      const confirmed = await confirmAction({
+        title: 'Actualizar clasificación',
+        message: `El archivo cambiará el tipo de ${changedTypes.length} placa(s) existente(s). Se conservarán sus notificaciones.`,
+        confirmText: 'Importar', tone: 'primary'
+      });
+      if (!confirmed) return;
+    }
     lines.forEach((line) => {
       const columns = line.split(/[,;\t]/).map((c) => c.trim());
       const placaRaw = columns[0];
       if (!placaRaw || /placa/i.test(placaRaw)) return;
       const cleaned = placaRaw.toUpperCase();
-      if (!pushTitle(cleaned)) return;
+      const explicitType = ['Título', 'Aplicación'].includes(columns[2]) ? columns[2] : '';
+      if (!pushTitle(cleaned)) {
+        if (existingUpper.has(cleaned) && explicitType) configs[cleaned] = { tipo: explicitType, userDefinedTipo: explicitType };
+        return;
+      }
       const existing = state.results.get(cleaned) || { hasNotifications: false, notifications: [] };
       if (columns[1] && columns[1].length > 2) existing.titular = columns[1].toUpperCase();
       const tipo = columns[2] && columns[2].length > 2
@@ -4265,12 +4300,24 @@ async function handleBulkImportFile(file) {
       existing.userDefinedTipo = tipo;
       existing.tipoEditadoUsuario = true;
       state.results.set(cleaned, existing);
+      if (explicitType) configs[cleaned] = { tipo: explicitType, userDefinedTipo: explicitType };
     });
   }
 
   let importedNames = 0;
   let importedArchives = 0;
+  let importedTypes = 0;
   for (const [placa, conf] of Object.entries(configs)) {
+    const tipo = conf?.userDefinedTipo || conf?.tipo;
+    if (state.titles.includes(placa) && ['Título', 'Aplicación'].includes(tipo)) {
+      const result = state.results.get(placa) || { notifications: [], hasNotifications: false };
+      if (result.tipo !== tipo || result.userDefinedTipo !== tipo || !result.tipoEditadoUsuario) importedTypes++;
+      result.tipo = tipo;
+      result.userDefinedTipo = tipo;
+      result.tipoEditadoUsuario = true;
+      delete result.tipoPendienteCatalogo;
+      state.results.set(placa, result);
+    }
     const name = cleanMineName(conf?.nombreMina);
     if (name && !getMineName(placa)) {
       state.mineNames.set(placa, name);
@@ -4282,10 +4329,10 @@ async function handleBulkImportFile(file) {
     }
   }
   if (importedNames) persistMineNames();
-  if (importedArchives) persistResults();
+  if (importedArchives || importedTypes) persistResults();
 
   if (added.length === 0) {
-    if (importedNames || importedArchives) {
+    if (importedNames || importedArchives || importedTypes) {
       refreshAfterDataChange();
       showToast('Configuración de títulos importada', 'success');
       return;
@@ -4311,6 +4358,7 @@ async function handleBulkImportFile(file) {
   });
 
   await saveTitles(state.titles);
+  void syncHolderCatalog();
   persistResults();
   renderTitlesList();
   renderTitlesGrid();
