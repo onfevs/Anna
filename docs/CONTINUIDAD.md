@@ -2,7 +2,9 @@
 
 ## Plazos y notificaciones por estado
 
-El análisis utiliza la disposición del documento y evita buscar fechas en otros campos de la notificación. Los meses se cuentan de fecha a fecha. Las referencias de vencimiento consideran fines de semana y festivos nacionales de Colombia. Las suspensiones particulares y el horario de radicación deben confirmarse con la ANM. Los días sin clase explícita no generan una fecha automática.
+El análisis utiliza la disposición del documento y evita buscar fechas en otros campos de la notificación. Los meses se cuentan de fecha a fecha. Las referencias de vencimiento consideran fines de semana y festivos nacionales de Colombia. Las suspensiones particulares y el horario de radicación deben confirmarse con la ANM. Los días sin clase explícita se muestran como dos hipótesis (calendario y hábiles), no como una fecha única.
+
+La tarjeta conserva la estructura anterior del bloque «Plazo detectado»: encabezado con el término y la fecha de publicación, opciones en viñetas, contador de días restantes y aviso de festivos. La procedencia del detalle aportado sigue visible en el panel de análisis. Los placeholders y los resúmenes generados por el lector anterior al detectar «celdas» se descartan y quedan pendientes de verificar con un nuevo escaneo.
 
 La [ANM](https://www.anm.gov.co/index.php/notificaciones-anm) indica que la notificación por estado se surte el día de publicación. Los artículos 59 y 62 de la [Ley 4 de 1913](https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php?i=8426) orientan el cálculo de meses y la extensión al siguiente día hábil. El calendario nacional se basa en la Ley 51 de 1983.
 

@@ -21,7 +21,7 @@ import { identifyHolder, matchLoadedHolders } from './holder-identity.js';
 import { parseOrderedTitleList } from './title-import.js';
 import { APP_VERSION } from '../lib/version.js';
 import { verifiedNotifications } from '../lib/verified-publications.js';
-import { analyzeDisposition, dispositionText, termLabel, estimateDeadline } from '../lib/notification-analysis.js';
+import { analyzeDisposition, dispositionText, buildDeadlineSummary, isPlaceholderSummary, isLegacyGeneratedSummary } from '../lib/notification-analysis.js';
 
 document.querySelectorAll('[data-app-version]').forEach((element) => {
   element.textContent = `v${APP_VERSION}`;
@@ -2504,78 +2504,196 @@ async function removeTitle(placa) {
 // Análisis automático de notificaciones
 // ═══════════════════════════════════════
 
+function toIsoDateString(value) {
+  if (!value) return '';
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+  }
+  const raw = String(value).trim();
+  const isoMatch = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoMatch) {
+    const iso = `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+    const check = new Date(`${iso}T12:00:00Z`);
+    if (!Number.isNaN(check.getTime()) && check.toISOString().slice(0, 10) === iso) return iso;
+  }
+  const parsed = parseDateValue(value);
+  if (!parsed) return '';
+  return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`;
+}
+
+function cleanSummarySource(value) {
+  return String(value || '').replace(/\s+/g, ' ').trim();
+}
+
 function generateSummary(notif) {
   const title = notif.placa || notif['Placa título minero'] || '';
   const verified = verifiedNotifications(title, 0).find((n) => n.Documento_url === notif.Documento_url);
-  const reported = verified?.['Detalle informado'] || notif['Detalle informado'] || '';
-  const raw = reported || String(notif['Resumen (Resuelve)'] || '').trim();
-  const extracted = raw || dispositionText(notif.content || '');
-  const placeholder = /^(?:placa (?:verificada|localizada)|sin (?:texto|datos))/i.test(extracted);
-  // El lector anterior generaba este texto al encontrar palabras sobre celdas.
-  const legacyGenerated = /:\s*REQUERIR a los titulares mineros relacionados para que manifiesten su interés de adicionar o devolver las porciones de celdas parcialmente ocupadas/i.test(extracted);
-  const text = placeholder || legacyGenerated ? '' : extracted;
-  const analysis = analyzeDisposition(text);
-  const source = reported
+  const reportedCandidate = cleanSummarySource(verified?.['Detalle informado'] || notif['Detalle informado']);
+  const reported = reportedCandidate && !isPlaceholderSummary(reportedCandidate) && !isLegacyGeneratedSummary(reportedCandidate)
+    ? reportedCandidate
+    : '';
+  const resumenCandidate = cleanSummarySource(notif['Resumen (Resuelve)']);
+  const resumenProp = resumenCandidate && !isPlaceholderSummary(resumenCandidate) && !isLegacyGeneratedSummary(resumenCandidate)
+    ? resumenCandidate
+    : '';
+  const contentText = cleanSummarySource(notif.content);
+
+  // 1. Extraer el bloque accionable (estructura anterior). Se descartan los
+  // resúmenes generados por versiones anteriores al detectar menciones de celdas.
+  let actionableText = reported || resumenProp;
+  let source = actionableText ? 'RESUELVE EXTRAÍDO' : '';
+  const detailSource = reported
     ? (verified?.['Fuente del detalle'] || notif['Fuente del detalle'] || 'Detalle informado')
-    : text ? 'Resumen del documento' : 'Sin disposición verificada';
-  let type = 'warning';
-  let label = 'Revisar';
-  const search = text.toLowerCase();
-  if ((diccionario.inmediato || []).some((word) => search.includes(word.toLowerCase()))) {
-    type = 'urgent';
-    label = 'Requiere acción';
-  } else if ((diccionario.informativo || []).some((word) => search.includes(word.toLowerCase()))) {
-    type = 'info';
-    label = 'Informativa';
-  }
-  let headline;
-  if (analysis.action && /adiciona[rl]|devolv/i.test(text) && /celda/i.test(text) && /manifestar|requ[eé]ri/i.test(text)) {
-    headline = '<strong>Acción:</strong> manifestar si se desea adicionar o devolver las porciones de celdas parcialmente ocupadas.';
-  } else if (analysis.action) {
-    headline = `<strong>Disposición:</strong> ${escapeHtml(analysis.action)}`;
-  } else {
-    headline = legacyGenerated
-      ? '<strong>Revisar el documento:</strong> vuelve a escanear para verificar la disposición y el plazo del auto.'
-      : '<strong>Revisar el documento:</strong> no hay una disposición específica verificada para esta notificación.';
+    : '';
+
+  if (!actionableText) {
+    const matchRecom = contentText.match(/recomendaciones y otras disposiciones[^a-zA-Z0-9]*([\s\S]{10,500})/i);
+    const matchDisp = contentText.match(/(?:dispone|disposiciones|resuelve)[^a-zA-Z0-9]*([\s\S]{10,500})/i);
+    if (matchRecom) {
+      actionableText = matchRecom[1].replace(/\s+/g, ' ').trim();
+      source = 'RECOMENDACIONES Y OTRAS DISPOSICIONES';
+    } else if (matchDisp) {
+      actionableText = matchDisp[1].replace(/\s+/g, ' ').trim();
+      source = 'DISPOSICIONES';
+    } else if (contentText && !isPlaceholderSummary(contentText) && !isLegacyGeneratedSummary(contentText)) {
+      actionableText = contentText;
+      source = 'CONTENIDO COMPLETO';
+    } else {
+      source = 'SIN DISPOSICIÓN VERIFICADA';
+    }
   }
 
-  const deadlineLines = [];
-  const isoDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) ? String(value) : '';
-  const formatIso = (iso) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('es-CO', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-  const publication = isoDate(notif['Fecha de publicación'] || notif.Fecha);
-  const effective = isoDate(notif['Fecha de notificación efectiva']);
-  const byState = /^estado$/i.test(String(notif['Tipo notificación'] || notif['Tipo notificacion'] || '').trim());
-  for (const term of analysis.terms) {
-    const basis = term.basis === 'notification' ? 'desde la notificación'
-      : term.basis === 'publication' ? 'desde la publicación' : 'con inicio por confirmar';
-    const start = term.basis === 'notification' ? (effective || (byState ? publication : ''))
-      : term.basis === 'publication' ? publication : '';
-    const deadline = start ? estimateDeadline(start, term) : null;
-    let line = `${termLabel(term)} ${basis}.`;
-    if (deadline) {
-      if (term.basis === 'notification' && !effective && byState) {
-        line += ` Notificación por estado publicada el ${formatIso(start)}.`;
+  // 2. Clasificación y enunciado (misma redacción de la estructura anterior).
+  let alertType = 'warning';
+  let label = 'Revisar';
+  let headline = '';
+  let searchString = actionableText.toLowerCase();
+  if (diccionario.ignorar && Array.isArray(diccionario.ignorar)) {
+    for (const phrase of diccionario.ignorar) {
+      if (phrase && phrase.trim() !== '') {
+        searchString = searchString.split(phrase.toLowerCase()).join(' ');
       }
-      line += ` Fecha de referencia ${formatIso(deadline.adjusted)}.`;
-      if (deadline.adjusted !== deadline.nominal) {
-        line += ` El mes se cumple el ${formatIso(deadline.nominal)} y se traslada al siguiente día hábil.`;
-      }
-      line += ' Confirma el último día hábil y posibles suspensiones con la ANM.';
-    } else {
-      line += ' Confirma la fecha de inicio y el vencimiento en el expediente.';
     }
-    deadlineLines.push(line);
   }
-  const deadlinePlain = deadlineLines.join(' ');
-  const deadlineHtml = deadlineLines.length
-    ? `<strong>Plazo detectado:</strong> ${deadlineLines.map(escapeHtml).join('<br>')}`
+
+  let foundCategory = null;
+  let foundKeyword = null;
+  for (const word of diccionario.inmediato || []) {
+    if (searchString.includes(word.toLowerCase())) {
+      foundCategory = 'inmediato';
+      foundKeyword = word;
+      break;
+    }
+  }
+  if (!foundCategory) {
+    for (const word of diccionario.informativo || []) {
+      if (searchString.includes(word.toLowerCase())) {
+        foundCategory = 'informativo';
+        foundKeyword = word;
+        break;
+      }
+    }
+  }
+  if (!foundCategory) {
+    for (const word of diccionario.espera || []) {
+      if (searchString.includes(word.toLowerCase())) {
+        foundCategory = 'espera';
+        foundKeyword = word;
+        break;
+      }
+    }
+  }
+
+  if (foundCategory === 'inmediato') {
+    alertType = 'urgent';
+    label = 'Requiere acción';
+    const kw = escapeHtml(String(foundKeyword).toUpperCase());
+    headline = `<strong>Acción inmediata:</strong> se detectó la palabra clave “${kw}”.`;
+    if (foundKeyword === 'bajo apremio de multa') {
+      headline += ' Requerimiento bajo apremio de multa.';
+    } else if (foundKeyword === 'caducidad') {
+      headline += ' Posible caducidad del título. Actúa inmediatamente.';
+    } else {
+      headline += ' Prepara los documentos o responde de inmediato.';
+    }
+  } else if (foundCategory === 'informativo') {
+    alertType = 'info';
+    label = 'Informativa';
+    const kw = escapeHtml(String(foundKeyword).toUpperCase());
+    headline = `<strong>Carácter informativo:</strong> se detectó “${kw}”. El documento da visto bueno; no requiere acciones inmediatas.`;
+  } else if (foundCategory === 'espera') {
+    alertType = 'warning';
+    label = 'Revisar';
+    const kw = escapeHtml(String(foundKeyword).toUpperCase());
+    headline = `<strong>Advertencia:</strong> se detectó “${kw}”. Trámite, pago o visita programada; conviene revisarla con calma.`;
+  } else if (searchString.includes('auto') && searchString.includes('archivo')) {
+    alertType = 'warning';
+    label = 'Revisar';
+    headline = '<strong>Advertencia:</strong> auto de archivo detectado. Revisa si procede recurso de reposición.';
+  } else if (source !== 'CONTENIDO COMPLETO' && source !== 'SIN DISPOSICIÓN VERIFICADA') {
+    alertType = 'warning';
+    label = 'Revisar';
+    headline = '<strong>Advertencia:</strong> se encontraron disposiciones específicas. Revisa el fragmento extraído.';
+  } else {
+    alertType = 'warning';
+    label = 'Revisar';
+    headline = '<strong>Advertencia:</strong> notificación general. Revisa el documento adjunto en la plataforma ANM.';
+  }
+
+  // 3. Detectar plazos de días o meses en el texto de la disposición.
+  const termSources = [];
+  for (const candidate of [reported, resumenProp, dispositionText(contentText), contentText]) {
+    const value = candidate.trim();
+    if (!value || isPlaceholderSummary(value) || isLegacyGeneratedSummary(value) || termSources.includes(value)) continue;
+    termSources.push(value);
+  }
+  const terms = [];
+  for (const candidate of termSources) {
+    const found = analyzeDisposition(candidate).terms;
+    if (!found.length) continue;
+    for (const term of found) {
+      if (!terms.some((t) => t.amount === term.amount && t.unit === term.unit && t.kind === term.kind && t.basis === term.basis)) {
+        terms.push({ ...term });
+      }
+    }
+    break;
+  }
+
+  // 4. Fechas orientativas con la estructura anterior: días calendario y hábiles,
+  // contador de días restantes y aviso de vencimiento.
+  const publicationIso = toIsoDateString(notif['Fecha de publicación'] || notif['Fecha'] || '');
+  const effectiveIso = toIsoDateString(notif['Fecha de notificación efectiva']);
+  const notificationType = String(notif['Tipo notificación'] || notif['Tipo notificacion'] || '').trim();
+  const byState = /estado/i.test(notificationType);
+  const deadline = buildDeadlineSummary({
+    terms,
+    publicationDate: publicationIso,
+    effectiveDate: effectiveIso,
+    isStateNotification: byState,
+    today: toIsoDateString(new Date())
+  });
+  const deadlineHtml = deadline.html;
+  const deadlinePlain = deadline.plain;
+
+  const snippet = actionableText.length > 300 ? `${actionableText.slice(0, 300)}...` : actionableText;
+  const resumenRaw = resumenProp || reported || actionableText;
+  const resumenLong = resumenRaw.length > 320
+    ? `${resumenRaw.slice(0, 1400)}${resumenRaw.length > 1400 ? '…' : ''}`
     : '';
-  const snippet = text.slice(0, 1400);
+
   return {
-    type, label, headline, deadlineHtml, deadlinePlain, snippet,
-    snippetHtml: escapeHtml(snippet), source, resumenRaw: text,
-    resumenLong: text.length > 320 ? text.slice(0, 1400) : '',
-    html: `${headline}${deadlinePlain ? `<br>${escapeHtml(deadlinePlain)}` : ''}`
+    type: alertType,
+    label,
+    headline,
+    deadlineHtml,
+    deadlinePlain,
+    snippet,
+    snippetHtml: escapeHtml(snippet),
+    source,
+    detailSource,
+    resumenRaw,
+    resumenLong,
+    html: `<strong>Fragmento analizado (${escapeHtml(source || 'Sin disposición verificada')}):</strong><br><em>“…${escapeHtml(snippet)}…”</em><br><br>${headline}${deadlinePlain ? `<br><br>${escapeHtml(deadlinePlain)}` : ''}`
   };
 }
 
@@ -2682,6 +2800,7 @@ function renderNotificationDetails(notif, summaryData) {
   if (placasDoc && placasDoc.toUpperCase() !== String(notif.placa || '').toUpperCase()) {
     addField('Placas en el documento', placasDoc.length > 220 ? `${placasDoc.slice(0, 220)}…` : placasDoc);
   }
+  addField('Fuente del detalle', summaryData.detailSource);
   addField('Fuente del análisis', summaryData.source);
 
   let html = '';
