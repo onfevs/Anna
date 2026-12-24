@@ -432,92 +432,6 @@ function renderNotificationLinksHtml(notif, { compact = false } = {}) {
 // ═══════════════════════════════════════
 
 let newlyDiscovered = [];
-const imageReadCache = new Map();
-const imageReadQueue = [];
-let activeImageReads = 0;
-
-function queueImageRead(task) {
-  return new Promise((resolve, reject) => {
-    const run = () => {
-      activeImageReads++;
-      Promise.resolve().then(task).then(resolve, reject).finally(() => {
-        activeImageReads--;
-        imageReadQueue.shift()?.();
-      });
-    };
-    if (activeImageReads < 2) run();
-    else imageReadQueue.push(run);
-  });
-}
-
-function readImageCandidate(candidate, titles, signal) {
-  const key = JSON.stringify([candidate.url, candidate.pages, titles]);
-  const cached = imageReadCache.get(key);
-  if (cached && Date.now() - cached.at < 10 * 60_000) return cached.promise;
-  const promise = (async () => {
-    const matches = Object.create(null);
-    let complete = true;
-    for (let i = 0; i < candidate.pages.length; i += 3) {
-      const pages = candidate.pages.slice(i, i + 3);
-      const res = await queueImageRead(() => {
-        if (signal?.aborted) throw new DOMException('Escaneo cancelado', 'AbortError');
-        return fetch(`${API_BASE}/scan-images`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: candidate.url, pages, titles }),
-          signal
-        });
-      });
-      if (!res.ok) throw new Error(`Lectura de imágenes falló (${res.status})`);
-      const result = await res.json();
-      complete = complete && result.complete;
-      for (const [title, foundPages] of Object.entries(result.matches || {})) {
-        (matches[title] ||= []).push(...foundPages);
-      }
-    }
-    return { matches, complete };
-  })();
-  imageReadCache.set(key, { at: Date.now(), promise });
-  promise.catch(() => imageReadCache.delete(key));
-  if (imageReadCache.size > 500) imageReadCache.delete(imageReadCache.keys().next().value);
-  return promise;
-}
-
-async function addImageNotifications(data, placa, signal) {
-  const candidates = data.imageCandidates;
-  delete data.imageCandidates;
-  if (!Array.isArray(candidates) || !candidates.length) return;
-  const titles = [...new Set([...state.titles.filter((t) => !state.archivedTitles.has(t)), placa])];
-  const warnings = new Set(data.scanWarnings || []);
-  const notifications = Array.isArray(data.notifications) ? data.notifications : [];
-  await Promise.all(candidates.map(async (candidate) => {
-    try {
-      const { matches, complete } = await readImageCandidate(candidate, titles, signal);
-      if (!complete) warnings.add('Algunas imágenes requieren revisión manual.');
-      if (!matches[placa]?.length) return;
-      const notification = {
-        'Fecha de publicación': candidate.date,
-        'Placa título minero': placa,
-        'Tipo notificación': 'Estado',
-        'Número': candidate.number,
-        'Punto atención regional': candidate.regional,
-        Documento_url: candidate.url,
-        'Página del PDF': matches[placa].join(', '),
-        'Resumen (Resuelve)': 'Placa localizada en una página escaneada. Verifica el requerimiento en el Estado oficial.'
-      };
-      if (!notifications.some((n) => n.Documento_url === candidate.url)) notifications.push(notification);
-    } catch (error) {
-      if (signal?.aborted) return;
-      console.warn('No se pudo leer una imagen del Estado', error);
-      warnings.add('No se pudieron leer todas las imágenes de los Estados.');
-    }
-  }));
-  data.notifications = notifications.sort((a, b) =>
-    String(b['Fecha de publicación'] || '').localeCompare(String(a['Fecha de publicación'] || '')));
-  data.scanWarnings = [...warnings];
-  if (warnings.size) data.scanComplete = false;
-}
-
 function toggleResolveNotification(id, options = {}) {
   const { silent = false, refresh = true } = options;
   const wasResolved = state.resolvedNotifications.has(id);
@@ -680,7 +594,7 @@ async function saveTitles(titles) {
 async function scrapeTitle(placa, signal) {
   try {
     // Cache buster to ensure fresh data
-    const res = await fetch(`${API_BASE}/scrape/${encodeURIComponent(placa)}?fresh=1&deferOcr=1&_t=${Date.now()}`, { signal });
+    const res = await fetch(`${API_BASE}/scrape/${encodeURIComponent(placa)}?fresh=1&_t=${Date.now()}`, { signal });
     if (!res.ok) {
       throw new Error(`Backend off line o error del servidor (${res.status})`);
     }
@@ -697,7 +611,6 @@ async function scrapeTitle(placa, signal) {
       throw new Error('Respuesta inválida del servidor (no es JSON)');
     }
     if (!state.titles.includes(placa)) return data;
-    await addImageNotifications(data, placa, signal);
     if (signal?.aborted) return null;
     if (!state.titles.includes(placa)) return data;
 
@@ -1043,7 +956,7 @@ function getCleanCount() {
   let count = 0;
   state.results.forEach((result, placa) => {
     if (state.archivedTitles.has(placa)) return;
-    if (!isScannedResult(result) || result.error || result.scanComplete === false || result.scanNotes?.length) return;
+    if (!isScannedResult(result) || result.error || result.scanComplete === false) return;
     if (state.notifYearFilter && getFilteredNotifications(result, placa).length === 0) return;
     if (getUnresolvedCount(result, placa) === 0) count++;
   });
@@ -1560,7 +1473,7 @@ function renderTitlesGrid() {
     const visible = result?.hasNotifications ? getFilteredNotifications(result, title) : [];
     const unresolved = getUnresolvedCount(result, title);
     if (result?.hasNotifications && unresolved > 0) counts.alerts++;
-    if (scanned && !result.error && result.scanComplete !== false && !result.scanNotes?.length && unresolved === 0) counts.clean++;
+    if (scanned && !result.error && result.scanComplete !== false && unresolved === 0) counts.clean++;
     if (result?.hasNotifications && result.notifications && visible.some((n) => state.resolvedNotifications.has(getNotificationId({ ...n, placa: title })))) {
       counts.resolved++;
     }
@@ -1575,7 +1488,7 @@ function renderTitlesGrid() {
       const result = state.results.get(title);
       const visible = result?.hasNotifications ? getFilteredNotifications(result, title) : [];
       if (filter === 'alerts') return Boolean(result?.hasNotifications && getUnresolvedCount(result, title) > 0);
-      if (filter === 'clean') return Boolean(isScannedResult(result) && !result.error && result.scanComplete !== false && !result.scanNotes?.length && getUnresolvedCount(result, title) === 0);
+      if (filter === 'clean') return Boolean(isScannedResult(result) && !result.error && result.scanComplete !== false && getUnresolvedCount(result, title) === 0);
       if (filter === 'pending') return !isScannedResult(result);
       if (filter === 'resolved') {
         return Boolean(result?.hasNotifications && result.notifications &&
@@ -1800,10 +1713,8 @@ function renderTitleCard(placa, result) {
         }
       }
       if (!unresolvedCount && result.scanNotes?.length) {
-        statusClass = 'status-pending';
-        statusText = 'Alcance limitado';
-        cardClass = '';
-        bodyContent = `<span class="text-slate-400">Sin pendientes en el alcance revisado. Consulta el alcance en el detalle.</span>`;
+        statusText = 'Sin pendientes';
+        if (!totalCount) bodyContent = `<span class="text-slate-400">Sin pendientes en el alcance revisado. Consulta el alcance en el detalle.</span>`;
       }
       if (result.scanComplete === false) {
         if (!unresolvedCount) {
@@ -3835,7 +3746,34 @@ function bindPullToRefresh() {
 // ═══════════════════════════════════════
 
 async function init() {
-  publicationsController = initPublications({ getTitles: () => state.titles, escapeHtml, icon });
+  publicationsController = initPublications({
+    getTitles: () => state.titles,
+    escapeHtml,
+    icon,
+    onImageMatches: (row, matches) => {
+      for (const [placa, pages] of matches) {
+        if (!state.titles.includes(placa)) continue;
+        const result = state.results.get(placa) || {};
+        const notifications = Array.isArray(result.notifications) ? [...result.notifications] : [];
+        if (notifications.some((n) => n.Documento_url === row.documentUrl)) continue;
+        notifications.push({
+          'Fecha de publicación': row.date,
+          'Placa título minero': placa,
+          'Tipo notificación': row.type || 'Estado',
+          'Número': row.number,
+          'Punto atención regional': row.regional,
+          Documento_url: row.documentUrl,
+          'Página del PDF': pages.join(', '),
+          'Resumen (Resuelve)': 'Placa localizada en el documento oficial.',
+          firstSeenAt: Date.now(),
+          isNew: true
+        });
+        state.results.set(placa, { ...result, notifications, hasNotifications: true });
+      }
+      persistResults();
+      refreshAfterDataChange();
+    }
+  });
   document.querySelector('[data-open-publications]')?.addEventListener('click', () => switchView('publications'));
   document.getElementById('notification-scan-warning-open')?.addEventListener('click', () => switchView('titles'));
   bindEvents();

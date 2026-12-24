@@ -1,5 +1,11 @@
 # Continuidad de ANNA
 
+## Recuperación de búsquedas rápidas
+
+La búsqueda habitual vuelve a consultar texto y enlaces de PDF sin ejecutar reconocimiento de imágenes. El reconocimiento de páginas escaneadas se solicita explícitamente desde Publicaciones ANM para un documento concreto. Las cuatro coincidencias verificadas del Estado Cali 114 se conservan en `lib/verified-publications.js` con su página y enlace oficial. Este índice contiene únicamente las coincidencias verificadas y requiere ampliación manual para otros documentos escaneados.
+
+La búsqueda de texto conserva las limitaciones de cobertura y los avisos de errores de la fuente. Una publicación escaneada sin verificar puede seguir requiriendo la revisión manual.
+
 ## Configuración de Vercel
 
 `functions.api/index.js.includeFiles` debe ser un único patrón glob de texto. Se usa un patrón con llaves para incluir los recursos de OCR y evitar el error de validación del esquema. La prueba `test/vercel-config.test.js` protege el tipo de este campo.
@@ -10,9 +16,9 @@ El Estado 114 de Cali del 24/12/2026 contiene las placas FAF-143, FAF-144 y FAF-
 
 El Dashboard permite mantener presionada una tarjeta o usar su botón de opciones para archivar o eliminar. Archivar conserva el historial en el navegador y excluye el título del escaneo general y de las vistas activas. En Mis Títulos, «Mostrar archivados» permite restaurarlo. Eliminar conserva la confirmación y la opción Deshacer.
 
-La lectura de imágenes requiere recursos de CPU y memoria. Los límites opcionales `OCR_MAX_PAGES_PER_PDF` y `OCR_MAX_DOCUMENTS_PER_SCAN` pueden reducir la cobertura. Los resultados OCR se reutilizan en memoria mientras viva la instancia. Una lectura fallida o insuficiente se comunica como revisión incompleta. En entornos con duración limitada, revisar los tiempos de ejecución antes de desplegar.
+La lectura manual de imágenes requiere CPU y memoria. Los resultados OCR se reutilizan en memoria mientras viva la instancia. Una lectura fallida o insuficiente se comunica al usuario. En entornos con duración limitada, revisar los tiempos de ejecución antes de desplegar.
 
-La interfaz solicita primero las coincidencias de texto y después procesa imágenes en lotes de hasta tres páginas mediante `POST /api/scan-images`. Comparte las lecturas entre títulos durante el escaneo y permite cancelar la operación. El navegador debe permanecer abierto hasta que termine. La API por placa sin `deferOcr=1` conserva la lectura síncrona para otros clientes.
+La opción «Revisar páginas escaneadas» de Publicaciones ANM procesa un documento seleccionado en lotes de hasta tres páginas mediante `POST /api/scan-images`. Las coincidencias encontradas se guardan en las notificaciones locales. El navegador debe permanecer abierto hasta que termine.
 
 ## Estado al 24 de diciembre de 2026
 

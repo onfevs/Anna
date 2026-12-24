@@ -11,7 +11,7 @@ function formatDate(date) {
   return match ? `${match[3]}/${match[2]}/${match[1]}` : date || 'Sin fecha';
 }
 
-export function initPublications({ getTitles, escapeHtml: esc, icon }) {
+export function initPublications({ getTitles, onImageMatches, escapeHtml: esc, icon }) {
   const el = (id) => document.getElementById(`publications-${id}`);
   const year = el('year');
   const month = el('month');
@@ -30,6 +30,7 @@ export function initPublications({ getTitles, escapeHtml: esc, icon }) {
   let page = 0;
   let rows = [];
   let checks = new Map();
+  let imageChecks = new Map();
   let controller = null;
   let hasNext = false;
   let checking = 0;
@@ -37,8 +38,9 @@ export function initPublications({ getTitles, escapeHtml: esc, icon }) {
 
   function matchBadge(row) {
     const result = checks.get(row.index);
-    if (result?.matches?.length) {
-      return `<span class="publication-badge match">Sí · ${esc(result.matches.join(', '))}</span>`;
+    const matches = [...new Set([...(result?.matches || []), ...(imageChecks.get(row.index) || [])])];
+    if (matches.length) {
+      return `<span class="publication-badge match">Sí · ${esc(matches.join(', '))}</span>`;
     }
     if (result?.pending) return '<span class="publication-badge waiting">Revisando PDF</span>';
     if (result?.complete) return '<span class="publication-badge neutral">No</span>';
@@ -60,7 +62,8 @@ export function initPublications({ getTitles, escapeHtml: esc, icon }) {
           <div class="publication-match"><span>Coincidencia</span><div data-match-index="${row.index}">${matchBadge(row)}</div></div>
         </div>
         <p class="publication-plates"><strong>Placas publicadas</strong> ${esc(row.plates || 'Sin placas en la tabla')}</p>
-        ${row.documentUrl ? `<a class="publication-link" href="${esc(row.documentUrl)}" target="_blank" rel="noopener noreferrer">${icon('external-link', 'h-4 w-4')} Abrir documento oficial</a>` : '<p class="publication-note">Documento no disponible.</p>'}
+        ${row.documentUrl ? `<a class="publication-link" href="${esc(row.documentUrl)}" target="_blank" rel="noopener noreferrer">${icon('external-link', 'h-4 w-4')} Abrir documento oficial</a>
+          <button class="publication-link" type="button" data-check-images="${row.index}">Revisar páginas escaneadas</button>` : '<p class="publication-note">Documento no disponible.</p>'}
       </article>
     `).join('') : '<p class="publication-empty">No hay publicaciones para mostrar en esta página.</p>';
   }
@@ -108,6 +111,7 @@ export function initPublications({ getTitles, escapeHtml: esc, icon }) {
     const signal = controller.signal;
     rows = [];
     checks = new Map();
+    imageChecks = new Map();
     checking = 0;
     hasNext = false;
     status.textContent = 'Consultando la fuente oficial de la ANM…';
@@ -157,6 +161,49 @@ export function initPublications({ getTitles, escapeHtml: esc, icon }) {
   el('prev').addEventListener('click', () => { if (page > 0) { page--; load(); } });
   el('next').addEventListener('click', () => { if (hasNext) { page++; load(); } });
   search.addEventListener('input', render);
+  list.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-check-images]');
+    if (!button || button.disabled) return;
+    const index = Number(button.dataset.checkImages);
+    const row = rows.find((item) => item.index === index);
+    if (!row) return;
+    const signal = controller.signal;
+    const period = { year: Number(year.value), month: Number(month.value), page, index };
+    const titles = [...new Set(getTitles().map((t) => String(t).trim().toUpperCase()))]
+      .filter((t) => /^[A-Z0-9][A-Z0-9-]{2,19}$/.test(t));
+    if (!titles.length) { button.textContent = 'Agrega títulos para comparar'; return; }
+    button.disabled = true;
+    button.textContent = 'Revisando páginas…';
+    try {
+      const request = (url, body) => fetch(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal
+      }).then((response) => {
+        if (!response.ok) throw new Error('Lectura fallida');
+        return response.json();
+      });
+      const info = await request('/api/publications/image-pages', period);
+      const found = new Map();
+      let complete = info.complete;
+      for (let i = 0; i < info.pages.length; i += 3) {
+        button.textContent = `Revisando ${Math.min(i + 3, info.pages.length)} de ${info.pages.length} páginas…`;
+        const result = await request('/api/scan-images', { url: info.url, pages: info.pages.slice(i, i + 3), titles });
+        for (const [title, pages] of Object.entries(result.matches)) {
+          found.set(title, [...(found.get(title) || []), ...pages]);
+        }
+        complete = complete && result.complete;
+      }
+      if (signal.aborted) return;
+      imageChecks.set(index, [...found.keys()]);
+      if (found.size) onImageMatches?.(row, found);
+      render();
+      const updated = list.querySelector(`[data-check-images="${index}"]`);
+      if (updated) updated.textContent = complete ? 'Páginas escaneadas revisadas' : 'Revisión parcial de imágenes';
+    } catch {
+      if (!signal.aborted) button.textContent = 'No se pudo revisar. Reintentar';
+    } finally {
+      button.disabled = false;
+    }
+  });
   return {
     open() { if (!active) { active = true; load(); } },
     close() { active = false; controller?.abort(); }
