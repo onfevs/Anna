@@ -1,5 +1,15 @@
 # Continuidad de ANNA
 
+## Seguimiento por titular
+
+Se incorporó el seguimiento de SOCIEDAD EXPLORACIONES NORTHERN COLOMBIA S.A.S. (47999) y MINERALES CAMINO REAL SAS (63480). `lib/holders.js` consulta las capas públicas de la ANM [Títulos mineros](https://gisanm.anm.gov.co/server/rest/services/Hosted/Titulos_mineros/FeatureServer/0) y [Solicitudes](https://gisanm.anm.gov.co/server/rest/services/Hosted/Solicitudes_ARES_ANNA/FeatureServer/0). Al verificar en vivo se encontraron 23 títulos y 23 solicitudes del primer titular y 41 solicitudes del segundo. Los conteos cambian con la fuente. Son registros públicos vigentes disponibles en esas capas, sin garantía de incluir expedientes históricos o todavía no publicados.
+
+El usuario ingresa sus placas en Mis Títulos. El catálogo se consulta al abrir la app y antes del escaneo para identificar únicamente las placas cargadas que pertenecen a estos titulares. Las solicitudes y los títulos se contrastan por separado y se muestra su clasificación de la ANM. Una asociación encontrada en los metadatos de una notificación también activa la revisión adicional. Las incorporaciones automáticas de la versión anterior se archivan si no tienen personalizaciones y se conserva su historial.
+
+El escaneo normal mantiene la consulta individual de cada placa cargada. Para las asociadas a estos titulares añade una revisión agrupada de cinco páginas recientes, texto de PDF, autos vinculados y reconocimiento de páginas escaneadas. Se priorizan coincidencias y listados de titulares. El reconocimiento automático tiene un presupuesto de 36 páginas por ejecución y señala los documentos pendientes. La revisión de historial del panel recorre hasta MIN_YEAR y lee páginas escaneadas de PDF y autos vinculados. Puede tardar bastante y permite cancelar y reanudar. Hay límites de páginas, enlaces, tiempo y disponibilidad de la ANM. Las publicaciones incompletas se conservan con enlaces oficiales. Una nueva placa reinicia el punto de avance del historial. Los cambios en la paginación oficial pueden alterar el orden entre sesiones.
+
+Se verificó directamente que IL3-16201 figura en la página 6 del Estado 114 de Cali del 24/12/2026. La referencia se añadió a `lib/verified-publications.js` y la consulta agrupada recupera también FAF-143, FAF-144, FAF-14C y GE3-11572X. Los nombres sugeridos de las cuatro minas se aplican cuando no hay una elección guardada.
+
 ## Recuperación de búsquedas rápidas
 
 La búsqueda habitual vuelve a consultar texto y enlaces de PDF sin ejecutar reconocimiento de imágenes. El reconocimiento de páginas escaneadas se solicita explícitamente desde Publicaciones ANM para un documento concreto. Las cuatro coincidencias verificadas del Estado Cali 114 se conservan en `lib/verified-publications.js` con su página y enlace oficial. Este índice contiene únicamente las coincidencias verificadas y requiere ampliación manual para otros documentos escaneados.

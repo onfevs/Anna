@@ -177,6 +177,19 @@
 
         <!-- Dashboard View -->
         <section id="view-dashboard" class="view active">
+          <section class="attention-panel mb-4" aria-label="Seguimiento por titular">
+            <h3 class="text-sm font-semibold text-slate-100">Seguimiento por titular</h3>
+            <p id="holder-status" class="mt-2 text-sm text-slate-300" role="status" aria-live="polite">Consultando titulares en la ANM…</p>
+            <p class="mt-1 text-xs text-slate-400">SOCIEDAD EXPLORACIONES NORTHERN COLOMBIA S.A.S. y MINERALES CAMINO REAL SAS</p>
+            <div class="mt-3 flex flex-wrap gap-2">
+              <button id="holder-history-btn" class="text-link-btn" type="button">Revisar historial y PDF escaneados</button>
+              <button id="holder-cancel-btn" class="text-link-btn hidden" type="button">Cancelar revisión</button>
+            </div>
+            <details id="holder-unresolved" class="mt-3 hidden text-sm text-slate-300">
+              <summary id="holder-unresolved-summary" class="cursor-pointer"></summary>
+              <ul id="holder-unresolved-list" class="mt-2 space-y-2"></ul>
+            </details>
+          </section>
           <!-- Attention panel -->
           <section id="attention-panel" class="attention-panel mb-4" aria-label="Títulos que requieren atención">
             <div class="flex flex-wrap items-center justify-between gap-2">

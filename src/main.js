@@ -16,6 +16,8 @@ import {
 import { icon, hydrateIcons } from './icons.js';
 import { initPublications } from './publications.js';
 import { cleanMineName, loadMineNames, MINE_NAMES_KEY } from './mine-names.js';
+import { scanHolderPublications } from './holder-monitor.js';
+import { identifyHolder, matchLoadedHolders } from './holder-identity.js';
 
 const API_BASE = '/api';
 const ANM_NOTIFICATIONS_URL = 'https://www.anm.gov.co/notificaciones-por-avisos';
@@ -51,6 +53,10 @@ const state = {
   resolvedNotifications: new Set(),
   pinnedTitles: new Set(),
   archivedTitles: new Set(),
+  holderManaged: new Set(),
+  holderRecords: new Map(),
+  holderUnresolved: new Map(),
+  holderHistoryController: null,
   showArchivedTitles: false,
   scanHistory: [],
   lastScanAt: '',
@@ -61,6 +67,221 @@ const state = {
 let publicationsController;
 let editingMineTitle = null;
 let actionTitle = null;
+let holderSyncPromise = null;
+
+function readHolderStorage() {
+  try {
+    state.holderManaged = new Set(JSON.parse(localStorage.getItem('anna_holder_managed') || '[]'));
+    state.holderRecords = new Map(JSON.parse(localStorage.getItem('anna_holder_records') || '[]'));
+    state.holderUnresolved = new Map(JSON.parse(localStorage.getItem('anna_holder_unresolved') || '[]'));
+  } catch {
+    // Una copia local inválida no impide consultar la ANM.
+  }
+}
+
+function updateHolderReview(row, complete) {
+  if (!row.documentUrl) return;
+  if (complete) state.holderUnresolved.delete(row.documentUrl);
+  else state.holderUnresolved.set(row.documentUrl, { date: row.date, number: row.number, url: row.documentUrl });
+  try {
+    localStorage.setItem('anna_holder_unresolved', JSON.stringify([...state.holderUnresolved]));
+  } catch (error) {
+    console.error('No se pudo guardar la revisión parcial:', error);
+  }
+}
+
+function renderHolderUnresolved() {
+  const panel = document.getElementById('holder-unresolved');
+  const list = document.getElementById('holder-unresolved-list');
+  const summary = document.getElementById('holder-unresolved-summary');
+  if (!panel || !list || !summary) return;
+  const rows = [...state.holderUnresolved.values()].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  panel.classList.toggle('hidden', !rows.length);
+  summary.textContent = `${rows.length} publicaciones requieren revisión adicional`;
+  list.replaceChildren();
+  for (const row of rows.slice(0, 100)) {
+    let url;
+    try { url = new URL(row.url); } catch { continue; }
+    if (url.protocol !== 'https:' || !['www.anm.gov.co', 'anm.gov.co', 'saportalanm.blob.core.windows.net'].includes(url.hostname)) continue;
+    const item = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = url.href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.className = 'text-link-btn';
+    link.textContent = `${row.date || 'Sin fecha'} · ${row.number || 'Publicación'} · Abrir PDF oficial`;
+    item.append(link);
+    list.append(item);
+  }
+  if (rows.length > 100) {
+    const item = document.createElement('li');
+    item.textContent = 'Se muestran las 100 publicaciones más recientes.';
+    list.append(item);
+  }
+}
+
+function persistHolderStorage() {
+  try {
+    localStorage.setItem('anna_holder_managed', JSON.stringify([...state.holderManaged]));
+    localStorage.setItem('anna_holder_records', JSON.stringify([...state.holderRecords]));
+  } catch (error) {
+    console.error('No se pudo guardar el seguimiento de titulares:', error);
+  }
+}
+
+// Las versiones anteriores agregaban placas del catálogo automáticamente.
+// Se archivan las incorporaciones sin personalizar y se conserva su historial.
+function migrateAutomaticallyAddedTitles() {
+  let archived = 0;
+  for (const title of state.holderManaged) {
+    const result = state.results.get(title) || {};
+    if (!state.titles.includes(title) || state.archivedTitles.has(title) ||
+        state.pinnedTitles.has(title) || state.mineNames.get(title) ||
+        result.userDefinedTipo || result.userDefinedMineral) continue;
+    state.archivedTitles.add(title);
+    archived++;
+  }
+  if (state.holderManaged.size) {
+    state.holderManaged.clear();
+    persistHolderStorage();
+    persistResults();
+  }
+  if (archived) holderStatus(`${archived} placas agregadas automáticamente quedaron archivadas con su historial. Puedes restaurarlas desde Mis Títulos.`);
+}
+
+function holderStatus(message) {
+  const el = document.getElementById('holder-status');
+  if (el) el.textContent = message;
+}
+
+function holderBadge(title) {
+  const record = state.holderRecords.get(title);
+  if (!record) return '';
+  const kinds = record.kinds || (record.kind ? [record.kind] : []);
+  const label = record.inferred ? 'Titular por verificar' : `ANM · ${kinds.join(' y ')}`;
+  return `<span class="badge badge-brand" title="Seguimiento adicional por titular">${escapeHtml(label)}</span>`;
+}
+
+function syncHolderCatalog() {
+  if (holderSyncPromise) return holderSyncPromise;
+  holderSyncPromise = (async () => {
+    try {
+      const response = await fetch('/api/holders');
+      if (!response.ok) throw new Error('Consulta de titulares no disponible');
+      const catalog = await response.json();
+      const matched = new Set();
+      for (const [title, record] of matchLoadedHolders(state.titles, catalog.records || [])) {
+        matched.add(title);
+        state.holderRecords.set(title, record);
+        const result = state.results.get(title) || {};
+        if (!result.tipoEditadoUsuario || result.tipoPendienteCatalogo) {
+          delete result.userDefinedTipo;
+          delete result.tipoPendienteCatalogo;
+        }
+        state.results.set(title, {
+          ...result, placa: title, titular: record.holder, holderInferred: false, holderKinds: record.kinds || [record.kind],
+          tipo: result.userDefinedTipo || (record.kind === 'Solicitud' ? 'Aplicación' : 'Título')
+        });
+      }
+      if (catalog.complete) for (const title of state.holderRecords.keys()) {
+        if (!matched.has(title) && !state.results.get(title)?.holderInferred) state.holderRecords.delete(title);
+      }
+      persistResults();
+      persistHolderStorage();
+      const activeMatches = [...matched].filter((title) => !state.archivedTitles.has(title));
+      const kinds = activeMatches.map((title) => state.holderRecords.get(title).kind);
+      holderStatus(catalog.complete
+        ? `${activeMatches.length} placas activas verificadas · ${kinds.filter((k) => k === 'Título').length} títulos · ${kinds.filter((k) => k === 'Solicitud').length} solicitudes. Solo se revisan tus placas.`
+        : `La consulta de titulares quedó parcial. Se conservaron las asociaciones previas. ${(catalog.warnings || []).join(' ')}`);
+      refreshAfterDataChange();
+      return catalog.complete;
+    } catch (error) {
+      holderStatus('No se pudo actualizar el catálogo de titulares. Se conservaron los registros guardados.');
+      return false;
+    }
+  })().finally(() => { holderSyncPromise = null; });
+  return holderSyncPromise;
+}
+
+function applyHolderMatches(row, matches) {
+  for (const [title, pages] of matches) {
+    if (!state.titles.includes(title) || state.archivedTitles.has(title)) continue;
+    const result = state.results.get(title) || {};
+    const notifications = [...(result.notifications || [])];
+    const index = notifications.findIndex((n) => n.Documento_url && n.Documento_url === row.documentUrl);
+    if (index >= 0) {
+      const updated = { ...notifications[index] };
+      if (row.matchedDocumentUrl) updated['Auto Masivo_url'] = row.matchedDocumentUrl;
+      if (pages.length) updated['Página del PDF'] = pages.join(', ');
+      notifications[index] = updated;
+    } else {
+      const publicationTime = Date.parse(row.date);
+      const recent = Number.isFinite(publicationTime) && Date.now() - publicationTime <= 45 * 86400000;
+      const notification = {
+        'Fecha de publicación': row.date,
+        'Placa título minero': title,
+        'Tipo notificación': row.type || 'Estado',
+        'Número': row.number,
+        'Punto atención regional': row.regional || '',
+        Documento_url: row.documentUrl,
+        'Resumen (Resuelve)': 'Placa localizada en la publicación oficial.',
+        firstSeenAt: Date.now(), isNew: recent
+      };
+      if (row.matchedDocumentUrl) notification['Auto Masivo_url'] = row.matchedDocumentUrl;
+      if (pages.length) notification['Página del PDF'] = pages.join(', ');
+      notifications.push(notification);
+      if (recent) newlyDiscovered.push({ placa: title, notif: notification });
+    }
+    state.results.set(title, { ...result, notifications, hasNotifications: true });
+  }
+  persistResults();
+}
+
+async function runHolderHistory() {
+  if (state.isScanning || state.holderHistoryController) return;
+  const controller = new AbortController();
+  state.holderHistoryController = controller;
+  const cancel = document.getElementById('holder-cancel-btn');
+  const start = document.getElementById('holder-history-btn');
+  cancel?.classList.remove('hidden');
+  if (start) start.disabled = true;
+  try {
+    await syncHolderCatalog();
+    const titles = state.titles.filter((t) => !state.archivedTitles.has(t) && state.holderRecords.has(t));
+    if (!titles.length) {
+      holderStatus('Agrega una placa de los titulares vigilados para revisar su historial.');
+      return;
+    }
+    const fingerprint = [...titles].sort().join('|');
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem('anna_holder_history') || '{}'); } catch { /* reiniciar */ }
+    const startPage = saved.fingerprint === fingerprint && !saved.done ? (saved.nextPage || 0) : 0;
+    const result = await scanHolderPublications({
+      titles, signal: controller.signal, deep: true, startPage, maxPages: 1001 - startPage,
+      onMatch: applyHolderMatches,
+      onIncomplete: (row) => updateHolderReview(row, false),
+      onChecked: (row) => updateHolderReview(row, true),
+      onProgress: ({ page, checked }) => holderStatus(`Revisión de historial · página ${page} · ${checked} publicaciones revisadas.`),
+      onPageComplete: ({ nextPage, hasMore, incomplete }) => {
+        localStorage.setItem('anna_holder_history', JSON.stringify({ fingerprint, nextPage, done: !hasMore, incomplete: (startPage ? (saved.incomplete || 0) : 0) + incomplete }));
+        renderNotifications();
+        renderAttentionPanel();
+      }
+    });
+    const incomplete = result.incomplete + (startPage ? (saved.incomplete || 0) : 0);
+    holderStatus(`Historial revisado hasta la página ${result.nextPage}. ${incomplete} publicaciones quedaron parcialmente verificadas.`);
+  } catch (error) {
+    holderStatus(controller.signal.aborted
+      ? 'Revisión cancelada. Puedes continuar desde la última página guardada.'
+      : `Revisión interrumpida. Puedes continuar desde la última página guardada. ${error.message}`);
+  } finally {
+    state.holderHistoryController = null;
+    renderHolderUnresolved();
+    cancel?.classList.add('hidden');
+    if (start) start.disabled = false;
+    refreshAfterDataChange();
+  }
+}
 
 function persistMineNames() {
   try {
@@ -591,8 +812,9 @@ async function saveTitles(titles) {
   }
 }
 
-async function scrapeTitle(placa, signal) {
+async function scrapeTitle(placa, signal, { careful = true } = {}) {
   try {
+    const catalogComplete = careful ? await syncHolderCatalog() : true;
     // Cache buster to ensure fresh data
     const res = await fetch(`${API_BASE}/scrape/${encodeURIComponent(placa)}?fresh=1&_t=${Date.now()}`, { signal });
     if (!res.ok) {
@@ -620,6 +842,8 @@ async function scrapeTitle(placa, signal) {
 
     data.tipo = existing.userDefinedTipo || data.tipo || existing.tipo || 'Título';
     data.userDefinedTipo = existing.userDefinedTipo;
+    data.tipoEditadoUsuario = existing.tipoEditadoUsuario;
+    data.tipoPendienteCatalogo = existing.tipoPendienteCatalogo;
 
     if (existing.userDefinedMineral) {
       data.mineral = existing.userDefinedMineral;
@@ -629,6 +853,20 @@ async function scrapeTitle(placa, signal) {
     }
 
     data.titular = data.titular || existing.titular || '';
+    data.holderKinds = existing.holderKinds;
+    const inferredHolder = identifyHolder(data.titular);
+    if (inferredHolder && !state.holderRecords.has(placa)) {
+      state.holderRecords.set(placa, { holder: inferredHolder.name, holderId: inferredHolder.id, inferred: true });
+      data.holderInferred = true;
+      persistHolderStorage();
+    } else {
+      data.holderInferred = existing.holderInferred || false;
+    }
+    if (state.holderRecords.has(placa)) {
+      data.titular = state.holderRecords.get(placa).holder;
+      const kind = state.holderRecords.get(placa).kind;
+      if (kind && !existing.userDefinedTipo) data.tipo = kind === 'Solicitud' ? 'Aplicación' : 'Título';
+    }
     data.etapa = data.etapa || existing.etapa || '';
     data.municipio = data.municipio || existing.municipio || '';
 
@@ -677,9 +915,43 @@ async function scrapeTitle(placa, signal) {
       });
     }
 
+    if (!catalogComplete) {
+      data.scanComplete = false;
+      data.scanWarnings = [...new Set([...(data.scanWarnings || []), 'No se pudo verificar por completo el titular en la ANM.'])];
+    }
     state.results.set(placa, data);
     persistResults();
-    return data;
+    if (careful && state.holderRecords.has(placa) && !signal?.aborted) {
+      try {
+        const review = await scanHolderPublications({
+          titles: [placa], careful: true, signal,
+          onMatch: applyHolderMatches,
+          onIncomplete: (row) => updateHolderReview(row, false),
+          onChecked: (row) => updateHolderReview(row, true),
+          onProgress: ({ page, checked }) => holderStatus(`Revisión adicional · página ${page} · ${checked} publicaciones.`)
+        });
+        const partial = review.incomplete + review.failures;
+        if (partial) {
+          const current = state.results.get(placa) || {};
+          state.results.set(placa, {
+            ...current, scanComplete: false,
+            scanWarnings: [...new Set([...(current.scanWarnings || []), `${partial} publicaciones requieren revisión adicional.`])]
+          });
+          persistResults();
+        }
+        holderStatus(`Revisión adicional de ${placa} terminada. ${partial} publicaciones requieren revisión.`);
+      } catch (error) {
+        holderStatus(`La revisión adicional de ${placa} quedó incompleta. ${error.message}`);
+        const current = state.results.get(placa) || {};
+        state.results.set(placa, {
+          ...current, scanComplete: false,
+          scanWarnings: [...new Set([...(current.scanWarnings || []), 'La revisión adicional por titular quedó incompleta.'])]
+        });
+        persistResults();
+      }
+      renderHolderUnresolved();
+    }
+    return state.results.get(placa) || data;
   } catch (error) {
     if (signal?.aborted) return null;
     console.error(`Error scraping ${placa}:`, error);
@@ -786,14 +1058,16 @@ async function notifyScanResults(newCount) {
 }
 
 async function scrapeAll() {
-  if (state.isScanning) return;
+  if (state.isScanning || state.holderHistoryController) return;
+  state.isScanning = true;
+  const catalogComplete = await syncHolderCatalog();
   const activeTitles = state.titles.filter((title) => !state.archivedTitles.has(title));
   if (activeTitles.length === 0) {
+    state.isScanning = false;
     showToast('Agrega o restaura un título antes de escanear.', 'info');
     return;
   }
 
-  state.isScanning = true;
   state.abortController = new AbortController();
   state.scanCancelled = false;
   state.scanProgress = { current: 0, total: activeTitles.length };
@@ -807,7 +1081,8 @@ async function scrapeAll() {
   updateScanButton(true);
   renderTitlesGrid();
 
-  const total = activeTitles.length;
+  const individualTitles = activeTitles;
+  const total = individualTitles.length;
   let nextIndex = 0;
   let completed = 0;
   let errors = 0;
@@ -818,7 +1093,7 @@ async function scrapeAll() {
       const idx = nextIndex++;
       if (idx >= total) return;
 
-      const title = activeTitles[idx];
+      const title = individualTitles[idx];
       if (state.archivedTitles.has(title) || !state.titles.includes(title)) {
         completed++;
         state.scanProgress.current = completed;
@@ -828,20 +1103,63 @@ async function scrapeAll() {
       updateProgressUI(title);
       renderTitlesGrid();
 
-      const data = await scrapeTitle(title, state.abortController.signal);
+      const data = await scrapeTitle(title, state.abortController.signal, { careful: false });
       if (data?.error || data?.scanComplete === false) errors++;
       completed++;
       state.scanProgress.current = completed;
       state.scanningTitles.delete(title);
 
       if (!state.isScanning || state.scanCancelled) return;
-      updateProgressUI(activeTitles[nextIndex] || title);
+      updateProgressUI(individualTitles[nextIndex] || title);
       renderTitlesGrid();
       updateStats();
     }
   };
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+  if (!catalogComplete && !state.scanCancelled) {
+    errors++;
+    for (const title of activeTitles) {
+      const result = state.results.get(title) || {};
+      state.results.set(title, {
+        ...result, scanComplete: false,
+        scanWarnings: [...new Set([...(result.scanWarnings || []), 'No se pudo verificar por completo el titular en la ANM.'])]
+      });
+    }
+    persistResults();
+  }
+  const carefulTitles = activeTitles.filter((t) => state.holderRecords.has(t) && !state.archivedTitles.has(t));
+  if (!state.scanCancelled && carefulTitles.length) {
+    try {
+      const grouped = await scanHolderPublications({
+        titles: carefulTitles, careful: true, signal: state.abortController.signal,
+        onMatch: applyHolderMatches,
+        onIncomplete: (row) => updateHolderReview(row, false),
+        onChecked: (row) => updateHolderReview(row, true),
+        onProgress: ({ page, checked }) => holderStatus(`Revisando publicaciones · página ${page} · ${checked} revisadas.`)
+      });
+      const partial = grouped.incomplete + grouped.failures;
+      if (partial) errors++;
+      for (const title of carefulTitles) {
+        const result = state.results.get(title) || {};
+        state.results.set(title, {
+          ...result,
+          scanComplete: result.scanComplete !== false && partial === 0 && catalogComplete,
+          scanWarnings: [...new Set([...(result.scanWarnings || []), ...(partial ? [`${partial} publicaciones recientes requieren revisión adicional.`] : [])])],
+          scanNotes: [...new Set([...(result.scanNotes || []), 'Revisión adicional para titulares vigilados.'])]
+        });
+      }
+      persistResults();
+      renderHolderUnresolved();
+      holderStatus(`Seguimiento actualizado · ${grouped.checked} publicaciones recientes revisadas. ${partial} requieren revisión adicional. El historial se puede revisar abajo.`);
+    } catch (error) {
+      if (!state.scanCancelled) {
+        errors++;
+        holderStatus(`La revisión agrupada quedó incompleta. ${error.message}`);
+      }
+    }
+  }
 
   const wasCancelled = state.scanCancelled || !state.isScanning;
   state.scanningTitles = new Set();
@@ -1757,6 +2075,7 @@ function renderTitleCard(placa, result) {
           <div class="flex flex-wrap items-center gap-1.5">
             <span class="title-card-placa">${placaSafe}</span>
             <span class="badge badge-neutral">${escapeHtml(tipo)}</span>
+            ${holderBadge(placa)}
             ${yearBadge ? `<span class="badge badge-brand">${escapeHtml(yearBadge)}</span>` : ''}
             ${massCount > 0 ? `<span class="badge badge-mass">${icon('layers', 'h-3 w-3')} Auto masivo${massCount > 1 ? ` ×${massCount}` : ''}</span>` : ''}
           </div>
@@ -1883,6 +2202,7 @@ function renderTitlesList() {
         <div class="flex flex-wrap items-center gap-2">
           <span class="font-mono text-sm font-semibold text-slate-100">${titleSafe}</span>
           ${state.archivedTitles.has(title) ? '<span class="badge badge-neutral">Archivado</span>' : ''}
+          ${holderBadge(title)}
           <button class="toggle-tipo-btn" data-placa="${titleSafe}" data-tipo="${tipoSafe}" type="button" title="Cambiar a ${tipo.toLowerCase() === 'aplicación' ? 'Título' : 'Aplicación'}">
             ${tipoSafe} ${icon('refresh-cw', 'h-3 w-3')}
           </button>
@@ -1962,6 +2282,8 @@ function renderTitlesList() {
       const isApp = (res.tipo || '').toLowerCase() === 'aplicación';
       res.tipo = isApp ? 'Título' : 'Aplicación';
       res.userDefinedTipo = res.tipo;
+      res.tipoEditadoUsuario = true;
+      delete res.tipoPendienteCatalogo;
       state.results.set(placa, res);
       persistResults();
       renderTitlesList();
@@ -1999,6 +2321,7 @@ async function addTitle(placa, { silent = false } = {}) {
   }
 
   state.titles.push(cleaned);
+  persistHolderStorage();
 
   const tipo = state.currentTitlesTab === 'aplicaciones' ? 'Aplicación' : 'Título';
   const existing = state.results.get(cleaned) || { hasNotifications: false, notifications: [] };
@@ -2009,6 +2332,7 @@ async function addTitle(placa, { silent = false } = {}) {
   }
   existing.tipo = tipo;
   existing.userDefinedTipo = tipo;
+  existing.tipoPendienteCatalogo = true;
   state.results.set(cleaned, existing);
 
   if (!silent) {
@@ -2020,6 +2344,7 @@ async function addTitle(placa, { silent = false } = {}) {
 
   await saveTitles(state.titles);
   persistResults();
+  void syncHolderCatalog();
   return { ok: true, placa: cleaned };
 }
 
@@ -2087,6 +2412,7 @@ async function removeTitle(placa) {
   }
 
   state.titles.splice(index, 1);
+  persistHolderStorage();
   state.results.delete(placa);
   state.mineNames.delete(placa);
   persistMineNames();
@@ -2103,6 +2429,7 @@ async function removeTitle(placa) {
       if (state.titles.some((t) => t.toUpperCase() === placa)) return;
       const restoreIndex = Math.min(index, state.titles.length);
       state.titles.splice(restoreIndex, 0, placa);
+      persistHolderStorage();
       if (snapshot) state.results.set(placa, snapshot);
       if (removedName !== undefined) state.mineNames.set(placa, removedName);
       if (wasArchived) state.archivedTitles.add(placa);
@@ -2946,6 +3273,7 @@ function renderDetailSummaryTab(placa, result, visible, allCount) {
         ${getMineName(placa) ? `<p class="mine-name-label">${escapeHtml(getMineName(placa))}</p>` : ''}
         <button class="btn-secondary mt-2 min-h-10 py-2 text-xs" data-modal-action="mine-name" type="button">Editar nombre de mina</button>
         ${titular ? `<p class="mt-1 text-xs text-slate-400">${escapeHtml(titular)}</p>` : ''}
+        ${holderBadge(placa)}
         ${(etapa || municipio || regional) ? `
           <div class="notif-meta">
             ${etapa ? `<span>${icon('layers', 'h-3 w-3')} ${escapeHtml(etapa)}</span>` : ''}
@@ -3746,6 +4074,10 @@ function bindPullToRefresh() {
 // ═══════════════════════════════════════
 
 async function init() {
+  readHolderStorage();
+  renderHolderUnresolved();
+  document.getElementById('holder-history-btn')?.addEventListener('click', runHolderHistory);
+  document.getElementById('holder-cancel-btn')?.addEventListener('click', () => state.holderHistoryController?.abort());
   publicationsController = initPublications({
     getTitles: () => state.titles,
     escapeHtml,
@@ -3795,6 +4127,7 @@ async function init() {
 
   loadingStatus.textContent = 'Cargando resultados previos...';
   loadPersistedResults();
+  migrateAutomaticallyAddedTitles();
 
   loadingStatus.textContent = 'Preparando interfaz...';
   await new Promise((resolve) => setTimeout(resolve, 400));
@@ -3867,6 +4200,7 @@ async function init() {
     const collapsed = localStorage.getItem('anna_sidebar_collapsed') === '1';
     setSidebarCollapsed(collapsed);
   }
+  void syncHolderCatalog();
 }
 
 // ═══════════════════════════════════════
@@ -3929,6 +4263,7 @@ async function handleBulkImportFile(file) {
         : (state.currentTitlesTab === 'aplicaciones' ? 'Aplicación' : 'Título');
       existing.tipo = tipo;
       existing.userDefinedTipo = tipo;
+      existing.tipoEditadoUsuario = true;
       state.results.set(cleaned, existing);
     });
   }
