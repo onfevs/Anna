@@ -180,3 +180,74 @@ test('el plazo cuenta desde el día siguiente cuando el texto lo indica', () => 
   assert.match(summary.html, /<strong>Plazo detectado:<\/strong> 5 días desde el día siguiente a la publicación del 24 de dic de 2026\./);
   assert.match(summary.html, /Si son <strong>días calendario<\/strong>: vence aprox\. el <strong>30 de dic de 2026<\/strong> \(faltan 6 días\)\./);
 });
+
+test('analiza la sección operativa completa sin confundir recomendaciones ni citas con el encabezado', () => {
+  const conRecomendaciones = 'RESUELVE: REQUERIR al titular que dentro del término de un (1) mes contado a partir del día siguiente a la notificación presente respuesta. RECOMENDACIONES Y OTRAS DISPOSICIONES: Informar a la oficina de registro.';
+  assert.deepEqual(analyzeDisposition(conRecomendaciones).terms, [
+    { amount: 1, unit: 'month', kind: '', basis: 'notification-next' }
+  ]);
+
+  const conCita = 'En las consideraciones la norma dispone: “Artículo 297. El titular tendrá un plazo de diez (10) días hábiles para allegar documentos.” DISPONE ARTÍCULO PRIMERO. REQUERIR al titular que dentro del término de un (1) mes contado a partir de la notificación allegue los documentos.';
+  assert.deepEqual(analyzeDisposition(conCita).terms, [
+    { amount: 1, unit: 'month', kind: '', basis: 'notification' }
+  ]);
+
+  const conDisposiciones = 'ANTECEDENTES. ... DISPOSICIONES: ARTÍCULO PRIMERO. REQUERIR al titular que dentro del término de un (1) mes contado a partir del día siguiente a la notificación presente respuesta. RECOMENDACIONES Y OTRAS DISPOSICIONES: Informar al despacho.';
+  assert.deepEqual(analyzeDisposition(conDisposiciones).terms, [
+    { amount: 1, unit: 'month', kind: '', basis: 'notification-next' }
+  ]);
+});
+
+test('quita el encabezado de formato repetido al inicio de DISPOSICIONES', () => {
+  const text = 'GESTIÓN INTEGRAL PARA EL SEGUIMIENTO Y CONTROL A LOS TÍTULOS MINEROS CÓDIGO: MIS4-P-001-F-009 FORMATO VERSIÓN: 3 AUTO DE FISCALIZACIÓN INTEGRAL FECHA DE VIGENCIA: 14 / Mar/2024 ANTECEDENTES. 3. DISPOSICIONES GESTIÓN INTEGRAL PARA EL SEGUIMIENTO Y CONTROL A LOS TÍTULOS MINEROS CÓDIGO: MIS4-P-001-F-009 FORMATO VERSIÓN: 3 AUTO DE FISCALIZACIÓN INTEGRAL FECHA DE VIGENCIA: 14 / Mar/2024 3.1 ADMITIR la solicitud de Amparo Administrativo.';
+  const summary = dispositionText(text, { maxLength: 500 });
+  assert.match(summary, /^3\.1 ADMITIR la solicitud de Amparo Administrativo\.$/);
+  assert.doesNotMatch(summary, /GESTIÓN INTEGRAL/);
+  assert.deepEqual(
+    analyzeDisposition(`${text} 3.2 REQUERIR al titular que dentro del término de un (1) mes presente respuesta.`).terms,
+    [{ amount: 1, unit: 'month', kind: '', basis: '' }]
+  );
+});
+
+test('no confunde con un plazo la cita legal del edicto fijado por dos días', () => {
+  const conComillas = 'AUTO PARME No. 1493. ANTECEDENTES. DECIDE: 3.1. PROGRAMAR LA VISITA DE VERIFICACIÓN. 3.3. La notificación se hará por intermedio de la Alcaldía, de acuerdo con lo establecido en el artículo 310 de la Ley 685 de 2001: “Artículo 310. Notificación de la querella. Se notificará al presunto causante por aviso fijado en el lugar de sus trabajos mineros de explotación y por edicto fijado por dos (2) días en la alcaldía”. 3.4. Informar que el acto es de trámite.';
+  assert.deepEqual(analyzeDisposition(conComillas).terms, []);
+
+  const sinComillas = 'AUTO PARME No. 600 de 2026. DECIDE: 3.1. PROGRAMAR VISITA DE VERIFICACIÓN. 3.3. La notificación se hará por intermedio de la Alcaldía, de acuerdo con lo establecido en el artículo 310 de la Ley 685 de 2001: Artículo 310. Notificación de la querella. Se notificará al presunto causante por aviso fijado en el lugar de sus trabajos mineros de explotación y por edicto fijado por dos (2) días en la alcaldía. 3.4. Informar que el acto es de trámite.';
+  assert.deepEqual(analyzeDisposition(sinComillas).terms, []);
+
+  assert.deepEqual(
+    analyzeDisposition('REQUERIR al titular para que en el término de un (1) mes presente respuesta.').terms,
+    [{ amount: 1, unit: 'month', kind: '', basis: '' }]
+  );
+});
+
+test('tolera el error de digitación «térimino» y no confunde la vigencia con un plazo', () => {
+  assert.deepEqual(
+    analyzeDisposition('RESUELVE: REQUERIR al titular que dentro del térimino de un (1) mes contado a partir del día siguiente a la notificación presente respuesta.').terms,
+    [{ amount: 1, unit: 'month', kind: '', basis: 'notification-next' }]
+  );
+  assert.deepEqual(
+    analyzeDisposition('DISPONE ARTÍCULO PRIMERO. INFORMAR a la sociedad que el título tendrá una vigencia no mayor a noventa (90) días.').terms,
+    []
+  );
+  assert.deepEqual(
+    analyzeDisposition('RESUELVE: INFORMAR a los titulares del contrato de concesión No. 123 que el título se encuentra en etapa de exploración.').terms,
+    []
+  );
+});
+
+test('detecta dos términos coordinados en un auto largo', () => {
+  const text = 'RESUELVE: REQUERIR al titular que dentro del término de treinta (30) días contados a partir del día siguiente a la notificación presente el plan de trabajo. ARTÍCULO SEGUNDO: REQUERIR al titular que dentro del término de treinta (30) días contados a partir de la notificación allegue los soportes.';
+  assert.deepEqual(analyzeDisposition(text).terms, [
+    { amount: 30, unit: 'day', kind: '', basis: 'notification-next' },
+    { amount: 30, unit: 'day', kind: '', basis: 'notification' }
+  ]);
+});
+
+test('un fragmento operativo se analiza completo aunque mencione recomendaciones', () => {
+  const fragment = 'REQUERIR al titular que dentro del término de un (1) mes contado a partir del día siguiente a la notificación presente respuesta. RECOMENDACIONES Y OTRAS DISPOSICIONES: Informar al despacho.';
+  assert.deepEqual(analyzeDisposition(fragment, { fragment: true }).terms, [
+    { amount: 1, unit: 'month', kind: '', basis: 'notification-next' }
+  ]);
+});

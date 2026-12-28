@@ -194,7 +194,7 @@ export function initPublications({ getTitles, onImageMatches, escapeHtml: esc, i
       }
       if (signal.aborted) return;
       imageChecks.set(index, [...found.keys()]);
-      if (found.size) onImageMatches?.(row, found);
+      if (found.size) onImageMatches?.(row, found, checks.get(index)?.details || {});
       render();
       const updated = list.querySelector(`[data-check-images="${index}"]`);
       if (updated) updated.textContent = complete ? 'Páginas escaneadas revisadas' : 'Revisión parcial de imágenes';

@@ -1,13 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { plateInText, parseNotificationsTable } from '../lib/anm.js';
-import { matchPlates, safeDocumentUrl, getPublicationPage, clearPublicationCache } from '../lib/publications.js';
+import { matchPlates, safeDocumentUrl, getPublicationPage, clearPublicationCache, isGroupListing } from '../lib/publications.js';
 
 test('LI9-10591 coincide como placa completa, sin confundir prefijos', () => {
   const plates = 'JJA-16402X, OG2-083617, LI9-10591, B7560005';
   assert.equal(plateInText(plates, 'LI9-10591'), true);
   assert.equal(plateInText(plates, 'LI9-1059'), false);
   assert.deepEqual(matchPlates(plates, ['LI9-10591', 'LI9-1059', 'B7560005']), ['LI9-10591', 'B7560005']);
+});
+
+test('reconoce listados grupales que pueden contener placas sin nombrarlas en la fila', () => {
+  for (const text of [
+    'TITULARES MINEROS',
+    'FAF-143, FAF-144 Y VARIOS',
+    'VARIOS',
+    'AUTO MASIVO',
+    '47999',
+    'MINERALES CAMINO REAL SAS',
+    'NORTEAMÉRICA NORTHERN COLOMBIA'
+  ]) {
+    assert.equal(isGroupListing(text), true, text);
+  }
+  assert.equal(isGroupListing('LI9-10591'), false);
+  assert.equal(isGroupListing('JJA-16402X, OG2-083617, LI9-10591, B7560005'), false);
 });
 
 test('solo admite enlaces oficiales HTTPS', () => {

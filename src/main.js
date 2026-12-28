@@ -81,7 +81,10 @@ function readHolderStorage() {
   try {
     state.holderManaged = new Set(JSON.parse(localStorage.getItem('anna_holder_managed') || '[]'));
     state.holderRecords = new Map(JSON.parse(localStorage.getItem('anna_holder_records') || '[]'));
-    state.holderUnresolved = new Map(JSON.parse(localStorage.getItem('anna_holder_unresolved') || '[]'));
+    state.holderUnresolved = new Map(JSON.parse(localStorage.getItem('anna_holder_unresolved_v2') || '[]'));
+    // La clave anterior acumulaba avisos de cobertura que ya no se muestran.
+    localStorage.removeItem('anna_holder_unresolved');
+    localStorage.removeItem('anna_holder_ocr_progress');
   } catch {
     // Una copia local inválida no impide consultar la ANM.
   }
@@ -92,46 +95,14 @@ function updateHolderReview(row, complete) {
   if (complete) state.holderUnresolved.delete(row.documentUrl);
   else state.holderUnresolved.set(row.documentUrl, { date: row.date, number: row.number, url: row.documentUrl });
   try {
-    localStorage.setItem('anna_holder_unresolved', JSON.stringify([...state.holderUnresolved]));
+    localStorage.setItem('anna_holder_unresolved_v2', JSON.stringify([...state.holderUnresolved]));
   } catch (error) {
     console.error('No se pudo guardar la revisión parcial:', error);
   }
 }
 
-// La lectura se reanuda por documento y conjunto de placas durante 24 horas.
 function scanWatchedPublications(titles, options) {
-  let progress = {};
-  try {
-    const saved = JSON.parse(localStorage.getItem('anna_holder_ocr_progress') || '{}');
-    progress = Object.fromEntries(Object.entries(saved).filter(([, value]) => Date.now() - (value.__at || 0) < 86400000));
-  } catch { /* La lectura puede continuar sin caché local. */ }
-  return scanHolderPublications({
-    ...options, titles, targeted: true, ocrProgress: progress,
-    onOcrProgress: (entries) => {
-      try {
-        const recent = Object.entries(entries).sort((a, b) => (b[1].__at || 0) - (a[1].__at || 0)).slice(0, 500);
-        localStorage.setItem('anna_holder_ocr_progress', JSON.stringify(Object.fromEntries(recent)));
-      } catch { /* El escaneo sigue aunque no se pueda guardar el avance. */ }
-    }
-  });
-}
-
-const generalScanWarnings = new Set([
-  'Algunos Estados no pudieron leerse por completo.',
-  'No se pudieron leer todos los Estados consultados.',
-  'No se pudieron leer todos los autos masivos.',
-  'Algunos PDF exceden el límite de lectura o carecen de texto.',
-  'No se pudo consultar una o más páginas de Estados.'
-]);
-
-function separateScanCoverage(result) {
-  const warnings = result.scanWarnings || [];
-  const general = warnings.filter((warning) => generalScanWarnings.has(warning));
-  if (!general.length) return;
-  result.scanWarnings = warnings.filter((warning) => !generalScanWarnings.has(warning));
-  result.scanCoverageLimited = true;
-  result.scanNotes = [...new Set([...(result.scanNotes || []), ...general,
-    'Estas limitaciones corresponden al listado general de Estados y autos.'])];
+  return scanHolderPublications({ ...options, titles, targeted: true });
 }
 
 function renderHolderUnresolved() {
@@ -247,32 +218,80 @@ function syncHolderCatalog() {
   return holderSyncPromise;
 }
 
+function parseStoredPages(value) {
+  return String(value ?? '').split(/[^0-9]+/).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+}
+
+function normalizeHolderDetail(row, value) {
+  const raw = Array.isArray(value) ? { pages: value } : (value || {});
+  const pages = [...new Set((Array.isArray(raw.pages) ? raw.pages : []).map(Number)
+    .filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+  return {
+    matchedDocumentUrl: raw.matchedDocumentUrl || row.matchedDocumentUrl || '',
+    summary: cleanSummarySource(raw.summary || ''),
+    autoLabel: String(raw.autoLabel || '').trim(),
+    terms: Array.isArray(raw.terms) ? raw.terms : [],
+    pages
+  };
+}
+
 function applyHolderMatches(row, matches) {
-  for (const [title, pages] of matches) {
+  for (const [title, value] of matches) {
     if (!state.titles.includes(title) || state.archivedTitles.has(title)) continue;
     const result = state.results.get(title) || {};
     const notifications = [...(result.notifications || [])];
-    const index = notifications.findIndex((n) => n.Documento_url && n.Documento_url === row.documentUrl);
-    if (index >= 0) {
-      const updated = { ...notifications[index] };
-      if (row.matchedDocumentUrl) updated['Auto Masivo_url'] = row.matchedDocumentUrl;
+    const detail = normalizeHolderDetail(row, value);
+    const verified = verifiedNotifications(title, 0).find((n) => n.Documento_url === row.documentUrl);
+    const verifiedSummary = cleanSummarySource(verified?.['Detalle informado'] || '');
+    const validSummary = (text) => text && !isPlaceholderSummary(text) && !isLegacyGeneratedSummary(text);
+    const realSummary = validSummary(detail.summary) ? detail.summary : (validSummary(verifiedSummary) ? verifiedSummary : '');
+    const matchedUrl = detail.matchedDocumentUrl || '';
+    const mass = /masiv/i.test(matchedUrl) || /masiv/i.test(detail.autoLabel);
+    const linkField = mass ? 'Auto Masivo_url' : 'Auto Parme (Directo)_url';
+    const verifiedPages = parseStoredPages(verified?.['Página del PDF']);
+    const index = notifications.findIndex((n) => (row.documentUrl
+      ? n.Documento_url && n.Documento_url === row.documentUrl
+      : n['Fecha de publicación'] === row.date && String(n['Número'] || '') === String(row.number || '')));
+
+    const updateNotification = (base) => {
+      const updated = { ...base };
+      if (matchedUrl) updated[linkField] = matchedUrl;
+      if (realSummary) updated['Resumen (Resuelve)'] = realSummary;
+      else if (updated['Resumen (Resuelve)'] &&
+        (isPlaceholderSummary(updated['Resumen (Resuelve)']) || isLegacyGeneratedSummary(updated['Resumen (Resuelve)']))) {
+        delete updated['Resumen (Resuelve)'];
+      }
+      // Los plazos se calculan sobre el auto completo; el resumen visible puede
+      // truncarse antes del segundo término de un auto largo.
+      if (realSummary || detail.terms.length) updated['Plazos detectados'] = detail.terms;
+      if (verified?.['Detalle informado']) {
+        updated['Detalle informado'] = verified['Detalle informado'];
+        if (verified['Fuente del detalle']) updated['Fuente del detalle'] = verified['Fuente del detalle'];
+      }
+      const pages = [...new Set([
+        ...parseStoredPages(updated['Página del PDF']),
+        ...detail.pages,
+        ...verifiedPages
+      ])].sort((a, b) => a - b);
       if (pages.length) updated['Página del PDF'] = pages.join(', ');
-      notifications[index] = updated;
+      return updated;
+    };
+
+    if (index >= 0) {
+      notifications[index] = updateNotification(notifications[index]);
     } else {
       const publicationTime = Date.parse(row.date);
       const recent = Number.isFinite(publicationTime) && Date.now() - publicationTime <= 45 * 86400000;
-      const notification = {
+      const notification = updateNotification({
         'Fecha de publicación': row.date,
         'Placa título minero': title,
         'Tipo notificación': row.type || 'Estado',
         'Número': row.number,
         'Punto atención regional': row.regional || '',
         Documento_url: row.documentUrl,
-        'Resumen (Resuelve)': 'Placa localizada en la publicación oficial.',
-        firstSeenAt: Date.now(), isNew: recent
-      };
-      if (row.matchedDocumentUrl) notification['Auto Masivo_url'] = row.matchedDocumentUrl;
-      if (pages.length) notification['Página del PDF'] = pages.join(', ');
+        firstSeenAt: Date.now(),
+        isNew: recent
+      });
       notifications.push(notification);
       if (recent) newlyDiscovered.push({ placa: title, notif: notification });
     }
@@ -303,7 +322,7 @@ async function runHolderHistory() {
     const result = await scanHolderPublications({
       titles, signal: controller.signal, deep: true, startPage, maxPages: 1001 - startPage,
       onMatch: applyHolderMatches,
-      onIncomplete: (row) => updateHolderReview(row, false),
+      onIncomplete: (row, info) => { if (info?.scope === 'title') updateHolderReview(row, false); },
       onChecked: (row) => updateHolderReview(row, true),
       onProgress: ({ page, checked }) => holderStatus(`Revisión de historial · página ${page} · ${checked} publicaciones revisadas.`),
       onPageComplete: ({ nextPage, hasMore, incomplete }) => {
@@ -876,7 +895,6 @@ async function scrapeTitle(placa, signal, { careful = true } = {}) {
     } catch (e) {
       throw new Error('Respuesta inválida del servidor (no es JSON)');
     }
-    separateScanCoverage(data);
     if (!state.titles.includes(placa)) return data;
     if (signal?.aborted) return null;
     if (!state.titles.includes(placa)) return data;
@@ -966,33 +984,31 @@ async function scrapeTitle(placa, signal, { careful = true } = {}) {
     }
     state.results.set(placa, data);
     persistResults();
-    if (careful && state.holderRecords.has(placa) && !signal?.aborted) {
+    if (careful && state.titles.includes(placa) && !state.archivedTitles.has(placa) && !signal?.aborted) {
       try {
         const review = await scanWatchedPublications([placa], {
           careful: true, signal,
           onMatch: applyHolderMatches,
-          onIncomplete: (row) => updateHolderReview(row, false),
+          onIncomplete: (row, info) => { if (info?.scope === 'title') updateHolderReview(row, false); },
           onChecked: (row) => updateHolderReview(row, true),
           onProgress: ({ page, checked }) => holderStatus(`Revisión adicional · página ${page} · ${checked} publicaciones.`)
         });
-        const partial = review.incomplete;
-        if (partial || review.generalIncomplete || review.failures) {
+        const pending = review.incomplete + review.failures;
+        if (pending) {
           const current = state.results.get(placa) || {};
           state.results.set(placa, {
             ...current, scanComplete: false,
-            scanCoverageLimited: current.scanCoverageLimited || review.generalIncomplete > 0 || review.failures > 0,
-            scanWarnings: [...new Set([...(current.scanWarnings || []), ...(partial ? [`${partial} documentos candidatos para esta placa requieren revisión.`] : [])])],
-            scanNotes: [...new Set([...(current.scanNotes || []), ...(review.generalIncomplete ? ['Quedan documentos generales sin verificar para esta placa.'] : [])])]
+            scanWarnings: [...new Set([...(current.scanWarnings || []), `${pending} publicaciones relacionadas con esta placa requieren revisión.`])]
           });
           persistResults();
         }
-        holderStatus(`Revisión de ${placa} terminada. ${partial} candidatos pendientes y ${review.generalIncomplete} documentos generales sin verificar.`);
+        holderStatus(`Revisión de ${placa} terminada. ${review.checked} publicaciones revisadas.`);
       } catch (error) {
-        holderStatus(`La revisión adicional de ${placa} quedó incompleta. ${error.message}`);
+        holderStatus(`La revisión de publicaciones de ${placa} quedó incompleta. ${error.message}`);
         const current = state.results.get(placa) || {};
         state.results.set(placa, {
           ...current, scanComplete: false,
-          scanWarnings: [...new Set([...(current.scanWarnings || []), 'La revisión adicional por titular quedó incompleta.'])]
+          scanWarnings: [...new Set([...(current.scanWarnings || []), 'La revisión de publicaciones por titular quedó incompleta.'])]
         });
         persistResults();
       }
@@ -1176,14 +1192,14 @@ async function scrapeAll() {
     }
     persistResults();
   }
-  const carefulTitles = activeTitles.filter((t) => state.holderRecords.has(t) && !state.archivedTitles.has(t));
-  if (!state.scanCancelled && carefulTitles.length) {
+  if (!state.scanCancelled && activeTitles.length) {
     try {
-      const candidatesByTitle = new Map(carefulTitles.map((title) => [title, 0]));
-      const grouped = await scanWatchedPublications(carefulTitles, {
+      const candidatesByTitle = new Map(activeTitles.map((title) => [title, 0]));
+      const grouped = await scanWatchedPublications(activeTitles, {
         careful: true, signal: state.abortController.signal,
         onMatch: applyHolderMatches,
         onIncomplete: (row, info) => {
+          if (info?.scope !== 'title') return;
           updateHolderReview(row, false);
           for (const title of info?.titles || []) {
             if (candidatesByTitle.has(title)) candidatesByTitle.set(title, candidatesByTitle.get(title) + 1);
@@ -1192,26 +1208,25 @@ async function scrapeAll() {
         onChecked: (row) => updateHolderReview(row, true),
         onProgress: ({ page, checked }) => holderStatus(`Revisando publicaciones · página ${page} · ${checked} revisadas.`)
       });
-      if (grouped.incomplete || grouped.generalIncomplete || grouped.failures) errors++;
-      for (const title of carefulTitles) {
+      if (grouped.incomplete || grouped.failures) errors++;
+      for (const title of activeTitles) {
         const result = state.results.get(title) || {};
-        const partial = candidatesByTitle.get(title);
+        const partial = candidatesByTitle.get(title) || 0;
         state.results.set(title, {
           ...result,
-          scanComplete: result.scanComplete !== false && partial === 0 && !grouped.generalIncomplete && !grouped.failures && catalogComplete,
-          scanCoverageLimited: result.scanCoverageLimited || grouped.generalIncomplete > 0 || grouped.failures > 0,
-          scanWarnings: [...new Set([...(result.scanWarnings || []), ...(partial ? [`${partial} documentos candidatos para esta placa requieren revisión.`] : [])])],
-          scanNotes: [...new Set([...(result.scanNotes || []), 'Revisión adicional para titulares vigilados.',
-            ...(grouped.generalIncomplete ? ['Quedan documentos generales sin verificar para esta placa.'] : [])])]
+          scanComplete: result.scanComplete !== false && partial === 0 && catalogComplete,
+          scanWarnings: [...new Set([...(result.scanWarnings || []), ...(partial ? [`${partial} publicaciones relacionadas con esta placa requieren revisión.`] : [])])],
+          scanNotes: [...new Set([...(result.scanNotes || []), 'Revisión de publicaciones de la ANM.',
+            ...(grouped.checked ? [`${grouped.checked} publicaciones del listado general revisadas.`] : [])])]
         });
       }
       persistResults();
       renderHolderUnresolved();
-      holderStatus(`Seguimiento actualizado · ${grouped.checked} publicaciones revisadas. ${grouped.generalIncomplete} documentos generales sin verificar. El historial se puede revisar abajo.`);
+      holderStatus(`Publicaciones revisadas · ${grouped.checked} revisadas · ${grouped.incomplete + grouped.failures} con revisión pendiente. El historial se puede revisar abajo.`);
     } catch (error) {
       if (!state.scanCancelled) {
         errors++;
-        holderStatus(`La revisión agrupada quedó incompleta. ${error.message}`);
+        holderStatus(`La revisión de publicaciones quedó incompleta. ${error.message}`);
       }
     }
   }
@@ -2090,16 +2105,13 @@ function renderTitleCard(placa, result) {
         if (!totalCount) bodyContent = `<span class="text-slate-400">Sin pendientes en el alcance revisado. Consulta el alcance en el detalle.</span>`;
       }
       if (result.scanComplete === false) {
-        const coverageOnly = result.scanCoverageLimited && !(result.scanWarnings || []).length;
         if (!unresolvedCount) {
           statusClass = 'status-error';
-          statusText = coverageOnly ? 'Cobertura limitada' : 'Revisión parcial';
+          statusText = 'Revisión parcial';
           cardClass = '';
           bodyContent = '';
         }
-        bodyContent += coverageOnly
-          ? '<p class="mt-2 text-amber-300">Quedan documentos generales sin verificar. Consulta el alcance de la búsqueda.</p>'
-          : `<p class="mt-2 text-amber-300">Revisión parcial. ${escapeHtml((result.scanWarnings || []).join(' '))} Reintenta la consulta.</p>`;
+        bodyContent += `<p class="mt-2 text-amber-300">Revisión parcial. ${escapeHtml((result.scanWarnings || []).join(' '))} Reintenta la consulta.</p>`;
       }
     }
   }
@@ -2525,6 +2537,21 @@ function cleanSummarySource(value) {
   return String(value || '').replace(/\s+/g, ' ').trim();
 }
 
+function normalizeDetectedTerms(value) {
+  if (!Array.isArray(value)) return null;
+  const terms = [];
+  for (const term of value) {
+    if (!term || !Number.isInteger(term.amount) || term.amount < 1) continue;
+    if (!['day', 'month'].includes(term.unit)) continue;
+    const kind = term.kind === 'business' || term.kind === 'calendar' ? term.kind : '';
+    const basis = ['publication', 'publication-next', 'notification', 'notification-next', 'other'].includes(term.basis)
+      ? term.basis : '';
+    if (terms.some((item) => item.amount === term.amount && item.unit === term.unit && item.kind === kind && item.basis === basis)) continue;
+    terms.push({ amount: term.amount, unit: term.unit, kind, basis });
+  }
+  return terms;
+}
+
 function generateSummary(notif) {
   const title = notif.placa || notif['Placa título minero'] || '';
   const verified = verifiedNotifications(title, 0).find((n) => n.Documento_url === notif.Documento_url);
@@ -2641,22 +2668,27 @@ function generateSummary(notif) {
   }
 
   // 3. Detectar plazos de días o meses en el texto de la disposición.
-  const termSources = [];
-  for (const candidate of [reported, resumenProp, dispositionText(contentText), contentText]) {
-    const value = candidate.trim();
-    if (!value || isPlaceholderSummary(value) || isLegacyGeneratedSummary(value) || termSources.includes(value)) continue;
-    termSources.push(value);
-  }
+  const storedTerms = normalizeDetectedTerms(notif['Plazos detectados']);
   const terms = [];
-  for (const candidate of termSources) {
-    const found = analyzeDisposition(candidate).terms;
-    if (!found.length) continue;
-    for (const term of found) {
-      if (!terms.some((t) => t.amount === term.amount && t.unit === term.unit && t.kind === term.kind && t.basis === term.basis)) {
-        terms.push({ ...term });
-      }
+  if (storedTerms) {
+    terms.push(...storedTerms);
+  } else {
+    const termSources = [];
+    for (const [candidate, fragment] of [[reported, true], [resumenProp, true], [dispositionText(contentText), true], [contentText, false]]) {
+      const value = candidate.trim();
+      if (!value || isPlaceholderSummary(value) || isLegacyGeneratedSummary(value) || termSources.some((entry) => entry.value === value)) continue;
+      termSources.push({ value, fragment });
     }
-    break;
+    for (const candidate of termSources) {
+      const found = analyzeDisposition(candidate.value, { fragment: candidate.fragment }).terms;
+      if (!found.length) continue;
+      for (const term of found) {
+        if (!terms.some((t) => t.amount === term.amount && t.unit === term.unit && t.kind === term.kind && t.basis === term.basis)) {
+          terms.push({ ...term });
+        }
+      }
+      break;
+    }
   }
 
   // 4. Fechas orientativas con la estructura anterior: días calendario y hábiles,
@@ -3101,7 +3133,7 @@ function exportNotificationsCSV() {
       n._mass ? 'Sí' : 'No',
       `${summary.label}: ${stripHtmlTags(summary.headline)}`,
       summary.deadlinePlain || '',
-      n['Resumen (Resuelve)'] || '',
+      summary.resumenRaw || '',
       n['Documento_url'] || '',
       massUrl,
       `${ANM_NOTIFICATIONS_URL}?field_pla_tit_min_value=${encodeURIComponent(n.placa)}`
@@ -4135,24 +4167,55 @@ async function init() {
     getTitles: () => state.titles,
     escapeHtml,
     icon,
-    onImageMatches: (row, matches) => {
+    onImageMatches: (row, matches, details = {}) => {
       for (const [placa, pages] of matches) {
-        if (!state.titles.includes(placa)) continue;
+        if (!state.titles.includes(placa) || state.archivedTitles.has(placa)) continue;
         const result = state.results.get(placa) || {};
         const notifications = Array.isArray(result.notifications) ? [...result.notifications] : [];
-        if (notifications.some((n) => n.Documento_url === row.documentUrl)) continue;
-        notifications.push({
-          'Fecha de publicación': row.date,
-          'Placa título minero': placa,
-          'Tipo notificación': row.type || 'Estado',
-          'Número': row.number,
-          'Punto atención regional': row.regional,
-          Documento_url: row.documentUrl,
-          'Página del PDF': pages.join(', '),
-          'Resumen (Resuelve)': 'Placa localizada en el documento oficial.',
-          firstSeenAt: Date.now(),
-          isNew: true
-        });
+        const verified = verifiedNotifications(placa, 0).find((n) => n.Documento_url === row.documentUrl);
+        const detail = details?.[placa] || {};
+        const detailSummary = cleanSummarySource(detail.summary || '');
+        const validSummary = (text) => text && !isPlaceholderSummary(text) && !isLegacyGeneratedSummary(text);
+        const realSummary = validSummary(detailSummary) ? detailSummary : (verified?.['Detalle informado'] || '');
+        const matchedUrl = detail.matchedDocumentUrl || '';
+        const mass = /masiv/i.test(matchedUrl) || /masiv/i.test(detail.autoLabel || '');
+        const verifiedPages = parseStoredPages(verified?.['Página del PDF']);
+        const detailPages = Array.isArray(detail.pages) ? detail.pages : [];
+        const mergePages = (existing) => [...new Set([
+          ...parseStoredPages(existing['Página del PDF']), ...pages, ...detailPages, ...verifiedPages
+        ].map(Number).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+        const detailFields = {
+          ...(matchedUrl ? { [mass ? 'Auto Masivo_url' : 'Auto Parme (Directo)_url']: matchedUrl } : {}),
+          ...(realSummary ? { 'Resumen (Resuelve)': realSummary } : {}),
+          ...(Array.isArray(detail.terms) && detail.terms.length ? { 'Plazos detectados': detail.terms } : {}),
+          ...(verified?.['Detalle informado'] ? {
+            'Detalle informado': verified['Detalle informado'],
+            ...(verified['Fuente del detalle'] ? { 'Fuente del detalle': verified['Fuente del detalle'] } : {})
+          } : {})
+        };
+        const index = notifications.findIndex((n) => n.Documento_url === row.documentUrl);
+        if (index >= 0) {
+          const merged = mergePages(notifications[index]);
+          notifications[index] = {
+            ...notifications[index],
+            ...detailFields,
+            ...(merged.length ? { 'Página del PDF': merged.join(', ') } : {})
+          };
+        } else {
+          const merged = mergePages({});
+          notifications.push({
+            'Fecha de publicación': row.date,
+            'Placa título minero': placa,
+            'Tipo notificación': row.type || 'Estado',
+            'Número': row.number,
+            'Punto atención regional': row.regional,
+            Documento_url: row.documentUrl,
+            ...(merged.length ? { 'Página del PDF': merged.join(', ') } : {}),
+            ...detailFields,
+            firstSeenAt: Date.now(),
+            isNew: true
+          });
+        }
         state.results.set(placa, { ...result, notifications, hasNotifications: true });
       }
       persistResults();

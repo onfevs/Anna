@@ -14,147 +14,205 @@ const post = (body, signal) => ({
   body: JSON.stringify(body)
 });
 
-// Una publicación se lee una vez para todas las placas. La revisión de
-// páginas escaneadas se reserva para la búsqueda histórica solicitada.
+const GROUP_LISTING_RE = /titulares|varios|masiv|celdas|interesados|northern\s+colombia|minerales\s+camino\s+real|\b47999\b|\b63480\b/i;
+const normalizePlate = (value) => String(value || '').replace(/[^a-z0-9]/gi, '').toUpperCase();
+
+function tokenizePlates(text) {
+  return new Set((String(text || '').match(/[a-z0-9]+(?:-[a-z0-9]+)*/gi) || []).map(normalizePlate));
+}
+
+// Una fila solo puede contener una coincidencia si lista una placa cargada,
+// es un listado grupal o no trae placas. En revisión profunda se revisan todas.
+export function rowMightMatch(row, titles, deep = false) {
+  if (deep) return true;
+  const plates = String(row?.plates || '').trim();
+  if (!plates) return true;
+  if (GROUP_LISTING_RE.test(plates)) return true;
+  const tokens = tokenizePlates(plates);
+  return (titles || []).some((title) => tokens.has(normalizePlate(title)));
+}
+
+const emptyDetail = () => ({ matchedDocumentUrl: '', summary: '', autoLabel: '', terms: [], pages: [] });
+
+function cleanPages(pages) {
+  return [...new Set((pages || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+}
+
+function normalizeDetail(detail, fallbackUrl = '') {
+  const value = !detail || Array.isArray(detail) ? { pages: Array.isArray(detail) ? detail : [] } : detail;
+  return {
+    matchedDocumentUrl: value.matchedDocumentUrl || fallbackUrl || '',
+    summary: String(value.summary || '').trim(),
+    autoLabel: String(value.autoLabel || '').trim(),
+    terms: Array.isArray(value.terms) ? value.terms : [],
+    pages: cleanPages(value.pages),
+  };
+}
+
+function detailScore(detail) {
+  return (detail?.terms?.length ? 4 : 0) + (detail?.summary ? 2 : 0) + (detail?.matchedDocumentUrl ? 1 : 0);
+}
+
+function mergeDetail(current, candidate) {
+  if (!candidate) return current;
+  const pages = cleanPages([...(current?.pages || []), ...(candidate.pages || [])]);
+  if (!current) return { ...emptyDetail(), ...candidate, pages };
+  const base = detailScore(candidate) > detailScore(current) ? candidate : current;
+  const fallback = base === candidate ? current : candidate;
+  const pick = (field) => {
+    const primary = base[field];
+    const secondary = fallback[field];
+    const filled = (value) => Array.isArray(value) ? value.length > 0 : Boolean(String(value ?? '').trim());
+    return filled(primary) ? primary : filled(secondary) ? secondary : emptyDetail()[field];
+  };
+  return {
+    matchedDocumentUrl: pick('matchedDocumentUrl'),
+    summary: pick('summary'),
+    autoLabel: pick('autoLabel'),
+    terms: pick('terms'),
+    pages,
+  };
+}
+
+function setMatch(found, code, detail, fallbackUrl = '') {
+  if (!code) return;
+  const previous = found.get(code) || emptyDetail();
+  found.set(code, mergeDetail(previous, normalizeDetail(detail, fallbackUrl)));
+}
+
+// Busca en el listado general de publicaciones de la ANM las filas que pueden
+// coincidir con las placas cargadas. Solo se leen PDFs de filas con placa
+// listada, filas grupales o revisión profunda; las demás se omiten sin red.
+// En modo normal no se ejecuta OCR: la lectura de imágenes se reserva para la
+// revisión profunda (deep) solicitada desde el historial.
 export async function scanHolderPublications({
-  titles, signal, deep = false, careful = false, targeted = false, ocrProgress = {},
-  onOcrProgress, startPage = 0, maxPages = 5, onMatch, onProgress, onPageComplete, onIncomplete, onChecked
+  titles, signal, deep = false, targeted = false,
+  startPage = 0, maxPages = 5, onMatch, onProgress, onPageComplete, onIncomplete, onChecked
 }) {
+  const uniqueTitles = [...new Set(titles || [])];
   let checked = 0;
   let incomplete = 0;
   let generalIncomplete = 0;
   let failures = 0;
-  let ocrBudget = careful && !deep ? 36 : Infinity;
   let nextPage = startPage;
   let hasMore = true;
+
+  const listedForRow = (row) => {
+    const tokens = tokenizePlates(row?.plates);
+    return uniqueTitles.filter((title) => tokens.has(normalizePlate(title)));
+  };
+
   for (let page = startPage; page < Math.min(1001, startPage + maxPages) && hasMore; page++) {
     if (signal?.aborted) throw new DOMException('Cancelado', 'AbortError');
     const listing = await request(`/api/holder-publications/${page}`, { signal });
-    if (careful && !deep) {
-      const codes = titles.map((t) => t.replace(/[^a-z0-9]/gi, '').toUpperCase());
-      const priority = (row) => {
-        const plateText = String(row.plates || '').replace(/[^a-z0-9]/gi, '').toUpperCase();
-        return codes.some((code) => plateText.includes(code)) ? 0
-          : /titulares|varios|masiv|celdas|interesados/i.test(row.plates || '') ? 1 : 2;
-      };
-      listing.rows.sort((a, b) => priority(a) - priority(b));
-    }
+    const allRows = listing.rows || [];
+    const rows = allRows.filter((row) => rowMightMatch(row, uniqueTitles, deep));
+    checked += allRows.length - rows.length;
     let next = 0;
     const worker = async () => {
       while (!signal?.aborted) {
-        const row = listing.rows[next++];
+        const row = rows[next++];
         if (!row) return;
+        const body = { page, index: row.index, documentUrl: row.documentUrl, titles: uniqueTitles, deep };
         try {
-          const body = { page, index: row.index, documentUrl: row.documentUrl, titles, deep };
           const result = await request('/api/holder-publications/check', post(body, signal));
-          const matches = new Map(result.matches.map((code) => [code, []]));
-          const relevantTitles = new Set(matches.keys());
-          if (matches.size) onMatch(row, matches);
-          let complete = result.complete;
-          const grouped = /titulares|varios|masiv|celdas|interesados/i.test(row.plates || '');
-          const holderListed = /northern\s+colombia|minerales\s+camino\s+real|\b47999\b|\b63480\b/i.test(row.plates || '');
-          const candidate = !targeted || matches.size > 0 || grouped || holderListed;
-          const extraReview = careful && (/estado/i.test(row.type || '') || grouped || matches.size > 0 || (targeted && !result.complete));
-          if ((deep || extraReview) && row.documentUrl) {
-            const images = await request('/api/holder-publications/image-pages', post(body, signal));
-            const readImages = async (url, imagePages, targetRow, found) => {
-              let imageComplete = imagePages.complete;
-              const candidates = deep ? imagePages.pages : (imagePages.scanCandidates || imagePages.pages);
-              const cacheKey = JSON.stringify([url, [...titles].sort()]);
-              const cached = targeted && !deep ? (ocrProgress[cacheKey] || {}) : {};
-              for (const page of candidates) {
-                if (!Array.isArray(cached[page])) continue;
-                for (const code of cached[page]) {
-                  if (!titles.includes(code)) continue;
-                  relevantTitles.add(code);
-                  found.set(code, [...new Set([...(found.get(code) || []), page])]);
+          let complete = result.complete !== false;
+          const found = new Map();
+          const relevant = new Set();
+          for (const code of result.matches || []) {
+            if (!uniqueTitles.includes(code)) continue;
+            relevant.add(code);
+            setMatch(found, code, result.details?.[code]);
+          }
+          if (found.size) onMatch?.(row, found);
+
+          if (deep && row.documentUrl) {
+            const scanPages = async (url, pages, targetFound, targetRow) => {
+              const list = cleanPages(pages);
+              let ok = true;
+              for (let i = 0; i < list.length; i += 3) {
+                const batchPages = list.slice(i, i + 3);
+                try {
+                  const batch = await request('/api/scan-images', post({ url, pages: batchPages, titles: uniqueTitles }, signal));
+                  for (const [code, foundPages] of Object.entries(batch.matches || {})) {
+                    if (!uniqueTitles.includes(code)) continue;
+                    relevant.add(code);
+                    setMatch(targetFound, code, { pages: foundPages });
+                  }
+                  if (targetFound.size) onMatch?.(targetRow, targetFound);
+                } catch (error) {
+                  if (signal?.aborted || error.status === 429) throw error;
+                  ok = false;
                 }
               }
-              if (found.size) onMatch(targetRow, found);
-              const remaining = candidates.filter((page) => !Array.isArray(cached[page]));
-              const pagesToRead = remaining.slice(0, Math.max(0, Math.min(remaining.length, ocrBudget)));
-              if (pagesToRead.length < candidates.length) imageComplete = false;
-              if (pagesToRead.length === remaining.length && imagePages.complete) imageComplete = true;
-              ocrBudget -= pagesToRead.length;
-              for (let i = 0; i < pagesToRead.length; i += 3) {
-                const batchPages = pagesToRead.slice(i, i + 3);
-                const batch = await request('/api/scan-images', post({
-                  url, pages: batchPages, titles
-                }, signal));
-                imageComplete &&= batch.complete;
-                if (targeted && !deep && batch.complete) {
-                  const entry = ocrProgress[cacheKey] ||= {};
-                  entry.__at = Date.now();
-                  for (const page of batchPages) entry[page] = Object.entries(batch.matches)
-                    .filter(([, pages]) => pages.includes(page)).map(([code]) => code);
-                  onOcrProgress?.(ocrProgress);
-                }
-                for (const [code, pages] of Object.entries(batch.matches)) {
-                  relevantTitles.add(code);
-                  found.set(code, [...new Set([...(found.get(code) || []), ...pages])]);
-                }
-                if (found.size) onMatch(targetRow, found);
-              }
-              return imageComplete;
+              return ok;
             };
-            if (targeted && !deep && !candidate) {
-              const uncertain = !result.complete || !images.complete || !images.linksComplete ||
-                images.pages.length > 0 || images.documents.length > 0;
-              if (uncertain) {
-                generalIncomplete++;
-                onIncomplete?.(row, { scope: 'general' });
-              } else onChecked?.(row);
-              checked++;
-              onProgress?.({ page: page + 1, checked, incomplete, generalIncomplete, failures });
-              continue;
-            }
-            const parentRead = await readImages(row.documentUrl, images, row, matches);
-            complete = images.linksComplete && parentRead;
-            for (const linkedUrl of images.documents) {
-              if (!deep && !grouped && !/masiv|celda/i.test(linkedUrl) &&
-                  !titles.some((t) => linkedUrl.replace(/[^a-z0-9]/gi, '').toUpperCase().includes(t.replace(/-/g, '').toUpperCase()))) {
-                complete = false;
-                continue;
-              }
-              try {
-                const linked = await request('/api/holder-publications/document', post({ ...body, linkedUrl }, signal));
+
+            try {
+              const images = await request('/api/holder-publications/image-pages', post(body, signal));
+              const parentOk = await scanPages(row.documentUrl, images.pages, found, row);
+              complete = complete && parentOk;
+              for (const linkedUrl of images.documents || []) {
+                let linked;
+                try {
+                  linked = await request('/api/holder-publications/document', post({ ...body, linkedUrl }, signal));
+                } catch (error) {
+                  if (signal?.aborted || error.status === 429) throw error;
+                  complete = false;
+                  continue;
+                }
                 const linkedRow = { ...row, matchedDocumentUrl: linkedUrl };
-                const found = new Map(linked.matches.map((code) => [code, []]));
-                for (const code of found.keys()) relevantTitles.add(code);
-                if (found.size) onMatch(linkedRow, found);
-                const read = await readImages(linkedUrl, linked, linkedRow, found);
-                complete = complete && read;
-              } catch (error) {
-                if (signal?.aborted || error.status === 429) throw error;
-                complete = false;
+                const linkedFound = new Map();
+                for (const code of linked.matches || []) {
+                  if (!uniqueTitles.includes(code)) continue;
+                  relevant.add(code);
+                  setMatch(linkedFound, code, linked.details?.[code], linkedUrl);
+                }
+                if (linkedFound.size) {
+                  for (const [code, detail] of linkedFound) setMatch(found, code, detail, linkedUrl);
+                  onMatch?.(linkedRow, linkedFound);
+                }
+                const linkedOk = await scanPages(linkedUrl, linked.pages, linkedFound, linkedRow);
+                complete = complete && linkedOk;
               }
+            } catch (error) {
+              if (signal?.aborted || error.status === 429) throw error;
+              complete = false;
             }
           }
+
           if (!complete) {
-            const relevant = [...relevantTitles];
-            if (!targeted || relevant.length) {
-              incomplete++;
-              onIncomplete?.(row, { scope: 'title', titles: relevant });
-            } else {
+            const group = GROUP_LISTING_RE.test(String(row.plates || ''));
+            const listed = listedForRow(row);
+            const general = targeted && !group && !relevant.size && !listed.length;
+            if (general) {
               generalIncomplete++;
               onIncomplete?.(row, { scope: 'general', titles: [] });
+            } else {
+              incomplete++;
+              onIncomplete?.(row, { scope: 'title', titles: relevant.size ? [...relevant] : listed });
             }
-          } else onChecked?.(row);
+          } else {
+            onChecked?.(row);
+          }
         } catch (error) {
           if (signal?.aborted) throw error;
           if (error.status === 429) throw error;
           failures++;
-          const listed = titles.filter((t) => String(row.plates || '').toUpperCase().includes(t.toUpperCase()));
-          if (targeted && !listed.length) generalIncomplete++;
-          onIncomplete?.(row, { scope: targeted && !listed.length ? 'general' : 'title', titles: listed });
+          const group = GROUP_LISTING_RE.test(String(row.plates || ''));
+          const listed = listedForRow(row);
+          const general = targeted && !group && !listed.length;
+          if (general) generalIncomplete++;
+          onIncomplete?.(row, { scope: general ? 'general' : 'title', titles: listed });
         }
         checked++;
-        onProgress?.({ page: page + 1, checked, incomplete, failures });
+        onProgress?.({ page: page + 1, checked, incomplete, generalIncomplete, failures });
       }
     };
-    await Promise.all(Array.from({ length: 3 }, worker));
+    await Promise.all(Array.from({ length: 3 }, () => worker()));
     nextPage = page + 1;
-    hasMore = listing.hasNext && listing.rows.some((r) => !/^\d{4}/.test(r.date) || Number(r.date.slice(0, 4)) >= listing.minYear);
+    hasMore = Boolean(listing.hasNext) &&
+      allRows.some((r) => !/^\d{4}/.test(r.date) || Number(String(r.date).slice(0, 4)) >= listing.minYear);
     onPageComplete?.({ nextPage, hasMore, incomplete: incomplete + failures + generalIncomplete });
   }
   return { checked, incomplete, generalIncomplete, failures, nextPage, hasMore };
