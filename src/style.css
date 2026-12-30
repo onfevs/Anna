@@ -697,8 +697,7 @@
     color: var(--text-primary);
     padding: 0.7rem 0.9rem;
     font-size: 16px;
-    outline: none;
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    transition: border-color 0.15s ease;
   }
 
   .field-input::placeholder {
@@ -706,8 +705,9 @@
   }
 
   .field-input:focus {
-    border-color: rgba(134, 110, 199, 0.6);
-    box-shadow: 0 0 0 3px rgba(134, 110, 199, 0.12);
+    border-color: var(--color-brand);
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
   }
 
   @media (min-width: 640px) {
