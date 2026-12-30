@@ -62,9 +62,6 @@
   --color-violet: #8f71ff;
   --color-cyan: #b7fbff;
 
-  --shadow-glow: 0 8px 32px rgba(0, 0, 0, 0.35);
-  --shadow-brand: 0 8px 24px -6px rgba(134, 110, 199, 0.35);
-
   --animate-float: float 3s ease-in-out infinite;
   --animate-badge-pulse: badgePulse 2s ease-in-out infinite;
   --animate-alert-pulse: alertPulse 2s ease-in-out infinite;
@@ -480,7 +477,6 @@
     font-weight: 600;
     white-space: nowrap;
     cursor: pointer;
-    box-shadow: var(--shadow-brand);
     transition: transform 0.15s ease, filter 0.15s ease;
   }
 
@@ -513,7 +509,6 @@
     font-weight: 600;
     white-space: nowrap;
     cursor: pointer;
-    box-shadow: 0 8px 24px rgba(220, 38, 38, 0.25);
     transition: transform 0.15s ease, filter 0.15s ease;
   }
 
@@ -610,7 +605,6 @@
     font-size: 0.8125rem;
     font-weight: 600;
     cursor: pointer;
-    box-shadow: var(--shadow-brand);
     transition: transform 0.15s ease, filter 0.15s ease;
   }
 
@@ -966,7 +960,7 @@
     border: 1px solid var(--color-line);
     background: rgba(20, 28, 46, 0.85);
     padding: 1rem;
-    transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+    transition: transform 0.2s ease, border-color 0.2s ease, background-color 0.2s ease;
   }
 
   @media (pointer: coarse) {
@@ -990,7 +984,6 @@
   .title-card:hover {
     border-color: rgba(134, 110, 199, 0.3);
     background: rgba(26, 37, 64, 0.82);
-    box-shadow: var(--shadow-glow);
   }
 
   .title-card:hover::before {
@@ -2436,10 +2429,6 @@
     color: var(--color-brand-light);
   }
 
-  .bottom-nav-btn.active [data-icon] {
-    filter: drop-shadow(0 0 6px rgba(134, 110, 199, 0.35));
-  }
-
   .bottom-nav-center {
     display: flex;
     flex-direction: column;
@@ -2460,7 +2449,6 @@
     border: 3px solid var(--color-night-950, #060912);
     background: linear-gradient(135deg, #6850a9, #7658df);
     color: #fff;
-    box-shadow: 0 8px 22px rgba(134, 110, 199, 0.35);
     cursor: pointer;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
