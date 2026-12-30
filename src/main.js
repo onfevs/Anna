@@ -3900,6 +3900,21 @@ function isMobileLayout() {
   return mobileLayoutQuery.matches;
 }
 
+let sidebarReturnFocus = null;
+
+function setSidebarBackgroundInert(inert) {
+  const regions = [
+    document.querySelector('.main-content'),
+    document.getElementById('bottom-nav'),
+    document.getElementById('toast-container')
+  ];
+  for (const region of regions) {
+    if (!region) continue;
+    if (inert) region.setAttribute('inert', '');
+    else region.removeAttribute('inert');
+  }
+}
+
 function setSidebarOpen(open) {
   const sidebar = document.getElementById('sidebar');
   const backdrop = document.getElementById('sidebar-backdrop');
@@ -3907,11 +3922,39 @@ function setSidebarOpen(open) {
   if (!sidebar) return;
 
   const shouldOpen = Boolean(open) && isMobileLayout();
+  const wasOpen = sidebar.classList.contains('open');
+
+  if (shouldOpen && !wasOpen) {
+    const previous = document.activeElement;
+    sidebarReturnFocus = previous instanceof HTMLElement && previous !== document.body && !sidebar.contains(previous)
+      ? previous
+      : toggle;
+    sidebarReturnFocus = sidebarReturnFocus || toggle;
+  }
+
   sidebar.classList.toggle('open', shouldOpen);
   backdrop?.classList.toggle('open', shouldOpen);
   toggle?.setAttribute('aria-expanded', String(shouldOpen));
   toggle?.setAttribute('aria-label', shouldOpen ? 'Cerrar menú' : 'Abrir menú');
+  setSidebarBackgroundInert(shouldOpen);
   syncBodyScrollLock();
+
+  if (shouldOpen && !wasOpen) {
+    const first = sidebar.querySelector('#sidebar-close, button:not([disabled]), a[href]');
+    first?.focus({ preventScroll: true });
+  } else if (!shouldOpen && wasOpen) {
+    const active = document.activeElement;
+    const restore = !active || active === document.body || sidebar.contains(active);
+    if (restore && !getTopVisibleModal()) {
+      const target = sidebarReturnFocus && sidebarReturnFocus.isConnected ? sidebarReturnFocus : toggle;
+      try {
+        target?.focus({ preventScroll: true });
+      } catch {
+        // El elemento de retorno ya no está disponible
+      }
+    }
+    sidebarReturnFocus = null;
+  }
 }
 
 function setSidebarCollapsed(collapsed) {
@@ -4043,10 +4086,13 @@ function closeTopModal() {
 
 function trapFocus(event) {
   const modal = getTopVisibleModal();
-  if (!modal) return;
-  const focusables = Array.from(modal.querySelectorAll(
+  const sidebar = document.getElementById('sidebar');
+  const sidebarOpen = !modal && isMobileLayout() && Boolean(sidebar?.classList.contains('open'));
+  const container = modal || (sidebarOpen ? sidebar : null);
+  if (!container) return;
+  const focusables = Array.from(container.querySelectorAll(
     'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
-  )).filter((el) => el.getClientRects().length > 0);
+  )).filter((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden');
   if (focusables.length === 0) {
     event.preventDefault();
     return;
@@ -4055,11 +4101,11 @@ function trapFocus(event) {
   const last = focusables[focusables.length - 1];
   const active = document.activeElement;
   if (event.shiftKey) {
-    if (active === first || !modal.contains(active)) {
+    if (active === first || !container.contains(active)) {
       event.preventDefault();
       last.focus();
     }
-  } else if (active === last || !modal.contains(active)) {
+  } else if (active === last || !container.contains(active)) {
     event.preventDefault();
     first.focus();
   }
@@ -4077,11 +4123,15 @@ function openQuickSearch() {
 function closeQuickSearch() {
   const panel = document.getElementById('quick-search-panel');
   const input = document.getElementById('quick-search-input');
+  const hadFocus = Boolean(panel && panel.contains(document.activeElement));
   if (panel) panel.classList.add('hidden');
   if (input && input.value) {
     input.value = '';
     state.dashboardSearch = '';
     renderTitlesGrid();
+  }
+  if (hadFocus) {
+    document.getElementById('quick-search-btn')?.focus({ preventScroll: true });
   }
 }
 
