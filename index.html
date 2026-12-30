@@ -263,7 +263,7 @@
             <div class="flex items-center gap-2 rounded-2xl border border-line bg-night-800/80 p-2 pl-3 transition focus-within:border-brand/50 focus-within:ring-2 focus-within:ring-brand/10">
               <span data-icon="search" class="h-5 w-5 shrink-0 text-slate-500" aria-hidden="true"></span>
               <input type="text" id="quick-search-input" placeholder="Buscar por placa, nombre de mina, titular..." autocomplete="off" class="min-w-0 flex-1 bg-transparent text-base text-slate-100 outline-none placeholder:text-slate-500 sm:text-sm" aria-label="Buscar títulos" />
-              <button class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/5 hover:text-white" id="quick-search-close" type="button" aria-label="Cerrar búsqueda">
+              <button class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/5 hover:text-white" id="quick-search-close" type="button" aria-label="Cerrar búsqueda">
                 <span data-icon="x" class="h-4 w-4" aria-hidden="true"></span>
               </button>
             </div>
@@ -367,7 +367,11 @@
               <button class="subtab-btn" data-mineral="otros" type="button">Otros <span class="rounded-full bg-white/10 px-1.5 py-0.5 text-[10px]" id="count-otr">0</span></button>
             </div>
 
-            <label class="mb-3 inline-flex items-center gap-2 text-sm text-slate-400"><input type="checkbox" id="show-archived-titles" /> Mostrar archivados</label>
+            <label class="check-label mb-3 gap-2 text-sm text-slate-400">
+              <input type="checkbox" id="show-archived-titles" class="check-input" />
+              <span class="check-box" aria-hidden="true"></span>
+              Mostrar archivados
+            </label>
             <div class="flex flex-col gap-2" id="titles-list">
               <!-- Dynamically populated -->
             </div>
@@ -412,11 +416,11 @@
                 <option value="11">Noviembre</option>
                 <option value="12">Diciembre</option>
               </select>
-              <button id="export-notifications-csv" class="btn-secondary min-h-10 py-2" type="button" title="Exportar las notificaciones visibles a CSV">
+              <button id="export-notifications-csv" class="btn-secondary min-h-11 py-2" type="button" title="Exportar las notificaciones visibles a CSV">
                 <span data-icon="file-spreadsheet" class="h-4 w-4" aria-hidden="true"></span>
                 CSV
               </button>
-              <button id="export-notifications-pdf" class="btn-secondary min-h-10 py-2" type="button" title="Imprimir o guardar reporte en PDF">
+              <button id="export-notifications-pdf" class="btn-secondary min-h-11 py-2" type="button" title="Imprimir o guardar reporte en PDF">
                 <span data-icon="printer" class="h-4 w-4" aria-hidden="true"></span>
                 PDF
               </button>
@@ -443,7 +447,7 @@
                   <span data-icon="x" class="h-3.5 w-3.5" aria-hidden="true"></span>
                   Limpiar filtros
                 </button>
-                <button id="mark-visible-resolved-btn" class="btn-secondary min-h-9 py-1.5 text-xs" type="button">
+                <button id="mark-visible-resolved-btn" class="btn-secondary min-h-11 py-1.5 text-xs" type="button">
                   <span data-icon="check-check" class="h-4 w-4" aria-hidden="true"></span>
                   Marcar visibles como resueltas
                 </button>
@@ -591,7 +595,7 @@
                 <h4 class="text-sm font-semibold text-slate-100">Acerca de</h4>
               </div>
               <p class="mb-3 text-xs leading-relaxed text-slate-400">ANNA Monitor · <span data-app-version>Versión</span>. Herramienta para monitorear las notificaciones por avisos publicadas por la Agencia Nacional de Minería (ANM) para tus títulos mineros, incluidos autos masivos de devolución o adición de celdas. Esta herramienta consulta la página oficial de la ANM y lee los PDF publicados.</p>
-              <p class="rounded-xl border border-brand/15 bg-brand/5 p-3 text-xs leading-relaxed text-slate-400">Esta herramienta es de uso personal y no reemplaza la consulta oficial ni la asesoría jurídica. Siempre verifica la información directamente en <a href="https://www.anm.gov.co" target="_blank" rel="noopener noreferrer" class="font-medium text-brand-light hover:underline">www.anm.gov.co</a></p>
+              <p class="rounded-xl border border-brand/15 bg-brand/5 p-3 text-xs leading-relaxed text-slate-400">Esta herramienta es de uso personal y no reemplaza la consulta oficial ni la asesoría jurídica. Siempre verifica la información directamente en <a href="https://www.anm.gov.co" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-11 items-center font-medium text-brand-light hover:underline">www.anm.gov.co</a></p>
             </div>
           </div>
         </section>
@@ -666,7 +670,7 @@
             <p class="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-500">Detalle del título</p>
             <h3 id="modal-title" class="truncate text-base font-bold text-slate-50 sm:text-lg">Detalle del Título</h3>
           </div>
-          <button class="action-btn h-11 w-11 sm:h-9 sm:w-9" id="modal-close" type="button" aria-label="Cerrar detalle">
+          <button class="action-btn h-11 w-11" id="modal-close" type="button" aria-label="Cerrar detalle">
             <span data-icon="x" class="h-4 w-4" aria-hidden="true"></span>
           </button>
         </div>
@@ -687,7 +691,7 @@
         <div class="modal-sheet-handle sm:hidden" aria-hidden="true"></div>
         <div class="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-6 sm:py-4">
           <h3 id="install-modal-title" class="text-base font-bold text-slate-50 sm:text-lg">Instalar ANNA en tu dispositivo</h3>
-          <button class="action-btn h-11 w-11 sm:h-9 sm:w-9" id="install-modal-close" type="button" aria-label="Cerrar guía de instalación">
+          <button class="action-btn h-11 w-11" id="install-modal-close" type="button" aria-label="Cerrar guía de instalación">
             <span data-icon="x" class="h-4 w-4" aria-hidden="true"></span>
           </button>
         </div>
@@ -741,7 +745,7 @@
             <p class="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-500">Ayuda</p>
             <h3 id="help-modal-title" class="truncate text-base font-bold text-slate-50 sm:text-lg">Guía rápida de ANNA</h3>
           </div>
-          <button class="action-btn h-11 w-11 sm:h-9 sm:w-9" id="help-modal-close" type="button" aria-label="Cerrar guía rápida">
+          <button class="action-btn h-11 w-11" id="help-modal-close" type="button" aria-label="Cerrar guía rápida">
             <span data-icon="x" class="h-4 w-4" aria-hidden="true"></span>
           </button>
         </div>

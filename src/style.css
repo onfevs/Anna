@@ -360,6 +360,7 @@
     position: relative;
     display: flex;
     width: 100%;
+    min-height: 2.75rem;
     align-items: center;
     gap: 0.75rem;
     border-radius: 0.75rem;
@@ -429,8 +430,8 @@
   /* ── Botones ── */
   .action-btn {
     display: inline-flex;
-    width: 2.5rem;
-    height: 2.5rem;
+    width: 2.75rem;
+    height: 2.75rem;
     flex-shrink: 0;
     align-items: center;
     justify-content: center;
@@ -466,6 +467,7 @@
 
   .btn-primary {
     display: inline-flex;
+    min-height: 2.75rem;
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
@@ -498,6 +500,7 @@
 
   .btn-danger {
     display: inline-flex;
+    min-height: 2.75rem;
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
@@ -530,6 +533,7 @@
 
   .btn-secondary {
     display: inline-flex;
+    min-height: 2.75rem;
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
@@ -562,6 +566,7 @@
   .install-btn {
     display: flex;
     width: 100%;
+    min-height: 2.75rem;
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
@@ -593,6 +598,7 @@
   .scan-all-btn {
     display: flex;
     width: 100%;
+    min-height: 2.75rem;
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
@@ -628,8 +634,9 @@
 
   .card-action-btn {
     display: inline-flex;
-    width: 2.25rem;
-    height: 2.25rem;
+    width: 2.75rem;
+    height: 2.75rem;
+    flex-shrink: 0;
     align-items: center;
     justify-content: center;
     border-radius: 0.6rem;
@@ -657,8 +664,9 @@
 
   .delete-btn {
     display: inline-flex;
-    width: 2.25rem;
-    height: 2.25rem;
+    width: 2.75rem;
+    height: 2.75rem;
+    flex-shrink: 0;
     align-items: center;
     justify-content: center;
     border-radius: 0.6rem;
@@ -681,6 +689,7 @@
 
   .field-input {
     min-width: 0;
+    min-height: 2.75rem;
     width: 100%;
     border-radius: 0.75rem;
     border: 1px solid var(--color-line);
@@ -732,6 +741,7 @@
 
   /* ── Filtros ── */
   .dash-btn {
+    min-height: 2.75rem;
     border-radius: 999px;
     border: 1px solid var(--color-line);
     background: transparent;
@@ -756,7 +766,10 @@
   }
 
   .pill {
+    display: inline-flex;
+    min-height: 2.75rem;
     flex-shrink: 0;
+    align-items: center;
     border-radius: 999px;
     border: 1px solid var(--color-line);
     background: transparent;
@@ -781,6 +794,7 @@
 
   .tab-btn {
     display: inline-flex;
+    min-height: 2.75rem;
     flex-shrink: 0;
     align-items: center;
     gap: 0.35rem;
@@ -808,6 +822,7 @@
 
   .subtab-btn {
     display: inline-flex;
+    min-height: 2.75rem;
     align-items: center;
     gap: 0.35rem;
     border-radius: 999px;
@@ -854,13 +869,16 @@
 
   .toggle-tipo-btn {
     display: inline-flex;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
     align-items: center;
+    justify-content: center;
     gap: 0.25rem;
     border-radius: 999px;
     border: 1px solid rgba(255, 255, 255, 0.1);
     background: rgba(255, 255, 255, 0.05);
     color: var(--text-secondary);
-    padding: 0.15rem 0.45rem;
+    padding: 0.35rem 0.6rem;
     font-size: 0.65rem;
     font-weight: 600;
     text-transform: uppercase;
@@ -871,6 +889,54 @@
   .toggle-tipo-btn:hover {
     border-color: var(--color-line-strong);
     color: var(--text-primary);
+  }
+
+  .check-label {
+    position: relative;
+    display: inline-flex;
+    min-height: 2.75rem;
+    align-items: center;
+  }
+
+  .check-input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+  }
+
+  .check-box {
+    display: inline-flex;
+    width: 1.125rem;
+    height: 1.125rem;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0.25rem;
+    border: 1px solid var(--color-line-strong);
+    background: rgba(20, 28, 46, 0.9);
+    pointer-events: none;
+  }
+
+  .check-input:checked + .check-box {
+    border-color: var(--color-brand);
+    background: var(--color-brand);
+  }
+
+  .check-input:checked + .check-box::after {
+    content: '';
+    width: 0.35rem;
+    height: 0.6rem;
+    border-right: 2px solid #fff;
+    border-bottom: 2px solid #fff;
+    transform: rotate(45deg) translate(-1px, -1px);
+  }
+
+  .check-input:focus-visible + .check-box {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
   }
 
   /* ── Tarjetas de títulos ── */
@@ -1069,6 +1135,7 @@
 
   .notification-link {
     display: inline-flex;
+    min-height: 2.75rem;
     align-items: center;
     gap: 0.4rem;
     border-radius: 0.55rem;
@@ -1098,6 +1165,7 @@
 
   .anm-link-btn {
     display: inline-flex;
+    min-height: 2.75rem;
     align-items: center;
     gap: 0.4rem;
     border-radius: 0.55rem;
@@ -1128,6 +1196,7 @@
   .resolve-btn,
   .resolve-btn-modal {
     display: inline-flex;
+    min-height: 2.75rem;
     align-items: center;
     justify-content: center;
     gap: 0.35rem;
@@ -1322,6 +1391,8 @@
   }
 
   .toast-action {
+    min-height: 2.75rem;
+    min-width: 2.75rem;
     flex-shrink: 0;
     border-radius: 0.5rem;
     border: 1px solid rgba(134, 110, 199, 0.35);
@@ -1372,7 +1443,10 @@
 
   .footer-link {
     display: inline-flex;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
     align-items: center;
+    justify-content: center;
     gap: 0.25rem;
     color: var(--text-secondary);
     text-decoration: underline;
@@ -1389,6 +1463,7 @@
   /* ── Enlaces de texto / botones auxiliares ── */
   .text-link-btn {
     display: inline-flex;
+    min-height: 2.75rem;
     align-items: center;
     gap: 0.25rem;
     border: none;
@@ -1418,6 +1493,7 @@
 
   .quick-link {
     display: flex;
+    min-height: 2.75rem;
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
@@ -1459,6 +1535,8 @@
   }
 
   .scan-status-cancel {
+    min-height: 2.75rem;
+    min-width: 2.75rem;
     flex-shrink: 0;
     border-radius: 0.55rem;
     border: 1px solid rgba(239, 68, 68, 0.3);
@@ -1567,6 +1645,7 @@
   .attention-item {
     display: flex;
     min-width: 0;
+    min-height: 2.75rem;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
@@ -1613,26 +1692,27 @@
 
   .filter-chip {
     display: inline-flex;
+    min-height: 2.75rem;
     align-items: center;
-    gap: 0.3rem;
+    gap: 0.2rem;
     border-radius: 999px;
     border: 1px solid rgba(134, 110, 199, 0.3);
     background: rgba(134, 110, 199, 0.1);
     color: #fde68a;
-    padding: 0.22rem 0.3rem 0.22rem 0.6rem;
+    padding: 0 0.15rem 0 0.85rem;
     font-size: 0.7rem;
     font-weight: 600;
   }
 
   .filter-chip button {
     display: inline-flex;
-    height: 1.15rem;
-    width: 1.15rem;
+    height: 2.75rem;
+    width: 2.75rem;
     align-items: center;
     justify-content: center;
     border: none;
     border-radius: 999px;
-    background: rgba(134, 110, 199, 0.16);
+    background: transparent;
     color: #fde68a;
     cursor: pointer;
     touch-action: manipulation;
@@ -1644,6 +1724,8 @@
 
   .clear-filters-btn {
     display: inline-flex;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
     align-items: center;
     gap: 0.3rem;
     margin-left: auto;
@@ -1681,6 +1763,7 @@
 
   .notif-quick-btn {
     display: inline-flex;
+    min-height: 2.75rem;
     flex-shrink: 0;
     align-items: center;
     border-radius: 999px;
@@ -1913,6 +1996,7 @@
 
   .notif-details > summary {
     display: flex;
+    min-height: 2.75rem;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
@@ -2078,6 +2162,7 @@
 
   .modal-tab {
     display: inline-flex;
+    min-height: 2.75rem;
     flex-shrink: 0;
     align-items: center;
     gap: 0.35rem;
@@ -2423,21 +2508,21 @@
 
     .card-action-btn,
     .delete-btn {
-      width: 2.5rem;
-      height: 2.5rem;
+      width: 2.75rem;
+      height: 2.75rem;
     }
 
     .dash-btn,
     .pill,
     .subtab-btn {
-      min-height: 2.25rem;
-      padding-top: 0.45rem;
-      padding-bottom: 0.45rem;
+      min-height: 2.75rem;
+      padding-top: 0.55rem;
+      padding-bottom: 0.55rem;
     }
 
     .toggle-tipo-btn {
-      min-height: 2rem;
-      padding: 0.3rem 0.6rem;
+      min-height: 2.75rem;
+      padding: 0.4rem 0.6rem;
     }
 
     .notification-link,
@@ -2445,7 +2530,7 @@
     .resolve-btn,
     .resolve-btn-modal,
     .notif-quick-btn {
-      min-height: 2.5rem;
+      min-height: 2.75rem;
       padding-top: 0.55rem;
       padding-bottom: 0.55rem;
     }
@@ -2456,7 +2541,7 @@
     }
 
     .text-link-btn {
-      min-height: 2.25rem;
+      min-height: 2.75rem;
       padding-top: 0.4rem;
       padding-bottom: 0.4rem;
     }
@@ -2466,7 +2551,7 @@
     }
 
     .notif-details > summary {
-      min-height: 2.5rem;
+      min-height: 2.75rem;
     }
   }
 }

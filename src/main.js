@@ -1917,12 +1917,12 @@ function renderTitlesGrid() {
         <p class="text-sm">${escapeHtml(emptyMessage)}</p>
         <div class="mt-4 flex flex-wrap justify-center gap-2">
           ${hasActiveFilters ? `
-            <button class="btn-secondary min-h-10 py-2 text-xs" data-empty-action="clear" type="button">
+            <button class="btn-secondary min-h-11 py-2 text-xs" data-empty-action="clear" type="button">
               ${icon('x', 'h-4 w-4')} Limpiar filtros
             </button>
           ` : ''}
           ${state.titles.length > 0 && !state.isScanning ? `
-            <button class="btn-primary min-h-10 py-2 text-xs" data-empty-action="scan" type="button">
+            <button class="btn-primary min-h-11 py-2 text-xs" data-empty-action="scan" type="button">
               ${icon('refresh-cw', 'h-4 w-4')} Escanear ahora
             </button>
           ` : ''}
@@ -2164,7 +2164,7 @@ function renderTitleCard(placa, result) {
             <button class="card-action-btn title-options-btn" data-placa="${placaSafe}" type="button" title="Opciones del título" aria-label="Opciones de ${placaSafe}">
               ${icon('more-horizontal', 'h-4 w-4')}
             </button>
-            <button class="pin-btn inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition hover:bg-white/5 ${isPinned ? 'text-brand-light opacity-100' : 'text-slate-400 opacity-50 hover:opacity-100'}" data-placa="${placaSafe}" type="button" title="${isPinned ? 'Desfijar' : 'Fijar al inicio'}" aria-label="${isPinned ? 'Desfijar' : 'Fijar al inicio'}" aria-pressed="${isPinned}">
+            <button class="pin-btn inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg transition hover:bg-white/5 ${isPinned ? 'text-brand-light opacity-100' : 'text-slate-400 opacity-50 hover:opacity-100'}" data-placa="${placaSafe}" type="button" title="${isPinned ? 'Desfijar' : 'Fijar al inicio'}" aria-label="${isPinned ? 'Desfijar' : 'Fijar al inicio'}" aria-pressed="${isPinned}">
               ${icon('pin', 'h-4 w-4')}
             </button>
             <button class="card-action-btn card-anm-btn" data-placa="${placaSafe}" type="button" title="Ver en ANM" aria-label="Ver ${placaSafe} en ANM">
@@ -2280,14 +2280,14 @@ function renderTitlesList() {
         ${getMineName(title) ? `<p class="mine-name-label">${escapeHtml(getMineName(title))}</p>` : ''}
         ${titular ? `<p class="mt-1 truncate text-xs text-slate-400" title="${titularSafe}">${titularSafe}</p>` : ''}
       </div>
-      <div class="flex flex-wrap items-center gap-2 sm:shrink-0 sm:justify-end">
+      <div class="flex flex-wrap items-center gap-2 sm:justify-end">
         <div class="flex flex-wrap items-center gap-1">
           <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Grupo:</span>
-          <button class="assign-min-btn inline-flex min-h-9 cursor-pointer items-center justify-center rounded-lg border px-2.5 text-[11px] font-semibold transition sm:min-h-0 sm:rounded-md sm:px-1.5 sm:py-0.5 sm:text-[10px] ${isOro ? 'border-amber-400 bg-amber-400 text-black' : 'border-amber-400/50 bg-transparent text-amber-300 hover:bg-amber-400/10'}" data-placa="${titleSafe}" data-mineral="oro" type="button" title="Asignar a Oro">Oro</button>
-          <button class="assign-min-btn inline-flex min-h-9 cursor-pointer items-center justify-center rounded-lg border px-2.5 text-[11px] font-semibold transition sm:min-h-0 sm:rounded-md sm:px-1.5 sm:py-0.5 sm:text-[10px] ${isEsmeralda ? 'border-emerald-400 bg-emerald-400 text-black' : 'border-emerald-400/50 bg-transparent text-emerald-300 hover:bg-emerald-400/10'}" data-placa="${titleSafe}" data-mineral="esmeralda" type="button" title="Asignar a Esmeraldas">Esm</button>
-          <button class="assign-min-btn inline-flex min-h-9 cursor-pointer items-center justify-center rounded-lg border px-2.5 text-[11px] font-semibold transition sm:min-h-0 sm:rounded-md sm:px-1.5 sm:py-0.5 sm:text-[10px] ${isOtros ? 'border-slate-300 bg-slate-300 text-black' : 'border-slate-500/50 bg-transparent text-slate-400 hover:bg-white/5'}" data-placa="${titleSafe}" data-mineral="otros" type="button" title="Asignar a Otros">Otr</button>
+          <button class="assign-min-btn inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-lg border px-3 text-[11px] font-semibold transition sm:rounded-md sm:text-[10px] ${isOro ? 'border-amber-400 bg-amber-400 text-black' : 'border-amber-400/50 bg-transparent text-amber-300 hover:bg-amber-400/10'}" data-placa="${titleSafe}" data-mineral="oro" type="button" title="Asignar a Oro">Oro</button>
+          <button class="assign-min-btn inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-lg border px-3 text-[11px] font-semibold transition sm:rounded-md sm:text-[10px] ${isEsmeralda ? 'border-emerald-400 bg-emerald-400 text-black' : 'border-emerald-400/50 bg-transparent text-emerald-300 hover:bg-emerald-400/10'}" data-placa="${titleSafe}" data-mineral="esmeralda" type="button" title="Asignar a Esmeraldas">Esm</button>
+          <button class="assign-min-btn inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-lg border px-3 text-[11px] font-semibold transition sm:rounded-md sm:text-[10px] ${isOtros ? 'border-slate-300 bg-slate-300 text-black' : 'border-slate-500/50 bg-transparent text-slate-400 hover:bg-white/5'}" data-placa="${titleSafe}" data-mineral="otros" type="button" title="Asignar a Otros">Otr</button>
         </div>
-        <div class="ml-auto flex items-center gap-1.5 sm:ml-0">
+        <div class="ml-auto flex flex-wrap items-center justify-end gap-1.5 sm:ml-0">
           <button class="archive-title-btn btn-secondary" data-placa="${titleSafe}" type="button">${state.archivedTitles.has(title) ? 'Restaurar' : 'Archivar'}</button>
           <button class="mine-name-edit btn-secondary" data-placa="${titleSafe}" type="button" aria-label="Editar nombre de mina de ${titleSafe}">Nombre de mina</button>
           <button class="card-action-btn card-scan-btn" data-placa="${titleSafe}" type="button" title="Escanear" aria-label="Escanear ${titleSafe}">
@@ -2991,7 +2991,7 @@ function renderNotifications() {
         ${icon('bell', 'mx-auto mb-3 h-12 w-12 opacity-30')}
         <p class="text-sm">${emptyMessage}</p>
         ${state.notifYearFilter || state.notifMonthFilter ? `
-          <button class="btn-secondary mx-auto mt-4 min-h-10 py-2 text-xs" data-clear-notif-filters type="button">
+          <button class="btn-secondary mx-auto mt-4 min-h-11 py-2 text-xs" data-clear-notif-filters type="button">
             ${icon('x', 'h-4 w-4')} Ver todos los años
           </button>
         ` : ''}
@@ -3006,7 +3006,7 @@ function renderNotifications() {
       <div class="rounded-2xl border border-dashed border-line px-4 py-12 text-center text-slate-500">
         ${icon('search', 'mx-auto mb-3 h-12 w-12 opacity-30')}
         <p class="text-sm">No hay notificaciones que coincidan con la búsqueda o los filtros.</p>
-        <button class="btn-secondary mx-auto mt-4 min-h-10 py-2 text-xs" data-clear-notif-filters type="button">
+        <button class="btn-secondary mx-auto mt-4 min-h-11 py-2 text-xs" data-clear-notif-filters type="button">
           ${icon('x', 'h-4 w-4')} Limpiar filtros
         </button>
       </div>
@@ -3326,7 +3326,7 @@ function renderYearEmptyNotice(allCount) {
       No hay notificaciones en ${state.notifMonthFilter ? `${new Date(2026, Number(state.notifMonthFilter) - 1, 1).toLocaleDateString('es-CO', { month: 'long' })} ` : ''}${state.notifYearFilter ? escapeHtml(state.notifYearFilter) : 'el filtro actual'}${allCount ? `. Hay ${allCount} notificación(es) con otros filtros.` : '.'}
       ${allCount ? `
         <div class="mt-3">
-          <button class="btn-secondary min-h-10 py-2 text-xs" data-modal-action="clear-year" type="button">
+          <button class="btn-secondary min-h-11 py-2 text-xs" data-modal-action="clear-year" type="button">
             ${icon('calendar', 'h-4 w-4')} Ver todos los años
           </button>
         </div>
@@ -3356,7 +3356,7 @@ function renderDetailSummaryTab(placa, result, visible, allCount) {
         </div>
         <p class="mt-2 break-all font-mono text-2xl font-bold text-amber-400">${placaSafe}</p>
         ${getMineName(placa) ? `<p class="mine-name-label">${escapeHtml(getMineName(placa))}</p>` : ''}
-        <button class="btn-secondary mt-2 min-h-10 py-2 text-xs" data-modal-action="mine-name" type="button">Editar nombre de mina</button>
+        <button class="btn-secondary mt-2 min-h-11 py-2 text-xs" data-modal-action="mine-name" type="button">Editar nombre de mina</button>
         ${titular ? `<p class="mt-1 text-xs text-slate-400">${escapeHtml(titular)}</p>` : ''}
         ${holderBadge(placa)}
         ${(etapa || municipio || regional) ? `
@@ -3371,7 +3371,7 @@ function renderDetailSummaryTab(placa, result, visible, allCount) {
         <span class="text-right text-[11px] text-slate-500">
           ${result?.scrapedAt ? `Escaneado ${timeAgo(result.scrapedAt)}<br>${formatDate(result.scrapedAt)}` : 'Aún sin escanear'}
         </span>
-        <button class="btn-primary min-h-10 py-2 text-xs" data-modal-action="scan" type="button">
+        <button class="btn-primary min-h-11 py-2 text-xs" data-modal-action="scan" type="button">
           ${icon('refresh-cw', 'h-4 w-4')} Escanear título
         </button>
       </div>
@@ -3458,7 +3458,7 @@ function renderDetailSummaryTab(placa, result, visible, allCount) {
   html += `
     <div class="modal-actions">
       ${stats.pending > 0 ? `
-        <button class="btn-secondary min-h-10 py-2 text-xs" data-modal-action="resolve-all" type="button">
+        <button class="btn-secondary min-h-11 py-2 text-xs" data-modal-action="resolve-all" type="button">
           ${icon('check-check', 'h-4 w-4')} Marcar pendientes como resueltas
         </button>
       ` : ''}
