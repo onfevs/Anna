@@ -54,9 +54,11 @@
   --color-line-strong: rgba(255, 255, 255, 0.13);
 
   --color-brand: #866ec7;
+  --color-brand-strong: #6b52cc;
   --color-brand-light: #c6b7ff;
   --color-flame: #f97316;
   --color-danger: #ef4444;
+  --color-danger-strong: #b91c1c;
   --color-success: #22c55e;
   --color-info: #82acff;
   --color-violet: #8f71ff;
@@ -158,9 +160,6 @@
   --accent-blue: #3b82f6;
   --accent-purple: #8b5cf6;
   --accent-cyan: #06b6d4;
-  --gradient-primary: linear-gradient(135deg, #866ec7, #8f71ff);
-  --gradient-success: linear-gradient(135deg, #22c55e, #06b6d4);
-  --gradient-danger: linear-gradient(135deg, #ef4444, #dc2626);
 }
 
 @layer base {
@@ -178,18 +177,6 @@
     overflow-x: clip;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-  }
-
-  body::before {
-    content: '';
-    position: fixed;
-    inset: 0;
-    z-index: 0;
-    pointer-events: none;
-    background:
-      radial-gradient(ellipse 70% 50% at 20% 35%, rgba(134, 110, 199, 0.07), transparent 65%),
-      radial-gradient(ellipse 60% 45% at 85% 15%, rgba(239, 68, 68, 0.055), transparent 65%),
-      radial-gradient(ellipse 60% 50% at 55% 90%, rgba(59, 130, 246, 0.045), transparent 65%);
   }
 
   #app {
@@ -405,7 +392,7 @@
     height: 55%;
     transform: translateY(-50%);
     border-radius: 0 4px 4px 0;
-    background: var(--gradient-primary);
+    background: var(--color-brand);
   }
 
   .nav-badge {
@@ -470,7 +457,7 @@
     gap: 0.5rem;
     border-radius: 0.75rem;
     border: none;
-    background: linear-gradient(135deg, #6850a9, #7658df);
+    background: var(--color-brand-strong);
     color: #fff;
     padding: 0.7rem 1.1rem;
     font-size: 0.875rem;
@@ -502,7 +489,7 @@
     gap: 0.5rem;
     border-radius: 0.75rem;
     border: none;
-    background: linear-gradient(135deg, #dc2626, #991b1b);
+    background: var(--color-danger-strong);
     color: #fff;
     padding: 0.7rem 1.1rem;
     font-size: 0.875rem;
@@ -599,7 +586,7 @@
     gap: 0.5rem;
     border-radius: 0.75rem;
     border: none;
-    background: linear-gradient(135deg, #6850a9, #7658df);
+    background: var(--color-brand-strong);
     color: #fff;
     padding: 0.7rem 0.9rem;
     font-size: 0.8125rem;
@@ -976,7 +963,7 @@
     position: absolute;
     inset: 0 0 auto 0;
     height: 3px;
-    background: var(--gradient-primary);
+    background: var(--color-brand);
     opacity: 0;
     transition: opacity 0.2s ease;
   }
@@ -995,7 +982,7 @@
   }
 
   .title-card.has-alerts::before {
-    background: var(--gradient-danger);
+    background: var(--color-danger);
     opacity: 1;
   }
 
@@ -1004,7 +991,7 @@
   }
 
   .title-card.clean::before {
-    background: var(--gradient-success);
+    background: var(--color-success);
     opacity: 0.55;
   }
 
@@ -1323,7 +1310,7 @@
     height: 100%;
     width: 0%;
     border-radius: 999px;
-    background: var(--gradient-primary);
+    background: var(--color-brand);
     transition: width 0.3s ease;
   }
 
@@ -1342,7 +1329,7 @@
     width: 0%;
     height: 100%;
     border-radius: 999px;
-    background: var(--gradient-primary);
+    background: var(--color-brand);
     animation: loadBar 2s ease-in-out forwards;
   }
 
@@ -1615,7 +1602,7 @@
   .attention-panel {
     border-radius: 1rem;
     border: 1px solid var(--color-line);
-    background: linear-gradient(180deg, rgba(20, 28, 46, 0.9), rgba(13, 18, 32, 0.78));
+    background: rgba(20, 28, 46, 0.9);
     padding: 0.9rem;
   }
 
@@ -2087,14 +2074,13 @@
 
   .notification-link.primary {
     border-color: transparent;
-    background: linear-gradient(135deg, #6850a9, #7658df);
+    background: var(--color-brand-strong);
     color: #fff;
     font-weight: 700;
   }
 
   .notification-link.primary:hover {
     filter: brightness(1.06);
-    background: linear-gradient(135deg, #7658df, #6850a9);
   }
 
   .notification-link.secondary {
@@ -2447,7 +2433,7 @@
     margin-top: -1.55rem;
     border-radius: 999px;
     border: 3px solid var(--color-night-950, #060912);
-    background: linear-gradient(135deg, #6850a9, #7658df);
+    background: var(--color-brand-strong);
     color: #fff;
     cursor: pointer;
     touch-action: manipulation;
@@ -2582,7 +2568,7 @@ h1, h2, h3, h4 { font-family: "Montserrat", ui-sans-serif, sans-serif; }
   padding: clamp(1.25rem, 3vw, 2rem);
   border: 1px solid #42547a;
   border-radius: 1.5rem;
-  background: linear-gradient(120deg, #192a46, #22294e 65%, #342963);
+  background: #192a46;
 }
 .publication-eyebrow {
   color: #b7fbff;

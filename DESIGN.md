@@ -63,7 +63,8 @@ sobre todas las superficies noche; ver auditoría 001, hallazgo 2).
 
 | Token | Hex | Rol |
 |-------|-----|-----|
-| `brand` | `#866ec7` | Acción principal, pestaña activa, anillo de foco sólido, enlaces de marca |
+| `brand` | `#866ec7` | Pestaña activa, indicadores, anillo de foco sólido, enlaces de marca |
+| `brand-strong` | `#6b52cc` | Fondo sólido de botones primarios con texto blanco (contraste AA) |
 | `brand-light` | `#c6b7ff` | Texto/icono de marca sobre fondo oscuro (contraste AA) |
 
 El acento es **uno solo**: no se usa en fondos grandes ni en todos los bordes a la vez.
@@ -72,7 +73,8 @@ El acento es **uno solo**: no se usa en fondos grandes ni en todos los bordes a 
 
 | Token | Hex | Rol |
 |-------|-----|-----|
-| `danger` | `#ef4444` | Vencido, error, eliminar, alertas con pendiente |
+| `danger` | `#ef4444` | Vencido, error, alertas con pendiente, bordes y acentos |
+| `danger-strong` | `#b91c1c` | Fondo sólido de botones destructivos con texto blanco (contraste AA) |
 | `success` | `#22c55e` | Resuelto, escaneo completado |
 | `amber` (`--accent-amber-light`) | `#fbbf24` | Advertencia, próximo a vencer, recurso pendiente |
 | `info` | `#82acff` | Información, escaneo en curso, reseñas no críticas |
