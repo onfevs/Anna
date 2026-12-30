@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { plateInText, parseNotificationsTable } from '../lib/anm.js';
 import { matchPlates, safeDocumentUrl, getPublicationPage, clearPublicationCache, isGroupListing } from '../lib/publications.js';
+import { filterPublicationRows } from '../src/publications.js';
 
 test('LI9-10591 coincide como placa completa, sin confundir prefijos', () => {
   const plates = 'JJA-16402X, OG2-083617, LI9-10591, B7560005';
@@ -67,4 +68,19 @@ test('busca el mes de publicación y pagina sin usar el mes de liberación', asy
     globalThis.fetch = originalFetch;
     clearPublicationCache();
   }
+});
+
+test('filtra publicaciones por día y ciudad sin alterar el listado completo', () => {
+  const rows = [
+    { date: '2026-12-31', regional: 'Valledupar', type: 'Estado', number: '1', plates: 'LI9-10591' },
+    { date: '2026-12-31', regional: 'Medellín', type: 'Estado', number: '2', plates: 'FAF-143' },
+    { date: '2026-12-31', regional: 'Valledupar', type: 'Aviso', number: '3', plates: 'ABC-123' },
+    { date: '2026-12-30', regional: 'Valledupar', type: 'Edicto', number: '4', plates: 'XYZ-789' },
+  ];
+  assert.deepEqual(filterPublicationRows(rows, { day: '2026-12-31', regional: 'Valledupar' }).map(r => r.number), ['1', '3']);
+  assert.deepEqual(filterPublicationRows(rows, { day: '2026-12-31' }).map(r => r.number), ['1', '2', '3']);
+  assert.deepEqual(filterPublicationRows(rows, { regional: 'Valledupar' }).map(r => r.number), ['1', '3', '4']);
+  assert.equal(filterPublicationRows(rows).length, 4);
+  assert.equal(filterPublicationRows(rows, { day: '2026-12-31', regional: 'Cali' }).length, 0);
+  assert.deepEqual(filterPublicationRows(rows, { day: '2026-12-31', regional: 'Valledupar', query: 'aviso' }).map(r => r.number), ['3']);
 });

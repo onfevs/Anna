@@ -2519,6 +2519,7 @@ h1, h2, h3, h4 { font-family: "Montserrat", ui-sans-serif, sans-serif; }
 }
 .publication-controls label { display: grid; gap: .35rem; color: #c9d4ea; font-weight: 600; }
 .publication-controls select { min-width: 8rem; }
+.publication-controls input[type="date"] { min-width: 9.5rem; }
 .publication-toolbar input { flex: 1; min-width: min(100%, 15rem); }
 .publication-status, .publication-note { color: #aebed8; font-size: .875rem; }
 .publication-status { margin: .75rem 0; }

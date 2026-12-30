@@ -11,13 +11,25 @@ function formatDate(date) {
   return match ? `${match[3]}/${match[2]}/${match[1]}` : date || 'Sin fecha';
 }
 
+export function filterPublicationRows(rows, { day = '', regional = '', query = '' } = {}) {
+  const q = String(query).trim().toLocaleLowerCase('es');
+  const city = String(regional).trim();
+  return rows.filter((row) =>
+    (!day || String(row.date || '').slice(0, 10) === day) &&
+    (!city || String(row.regional || '').trim() === city) &&
+    (!q || [row.type, row.number, row.regional, row.plates, row.date].join(' ').toLocaleLowerCase('es').includes(q)));
+}
+
 export function initPublications({ getTitles, onImageMatches, escapeHtml: esc, icon }) {
   const el = (id) => document.getElementById(`publications-${id}`);
   const year = el('year');
   const month = el('month');
+  const day = el('day');
+  const regional = el('regional');
   const list = el('list');
   const status = el('status');
   const search = el('search');
+  const regionals = new Set();
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota', year: 'numeric', month: 'numeric' })
     .formatToParts(new Date());
   const currentYear = Number(today.find((part) => part.type === 'year').value);
@@ -47,10 +59,23 @@ export function initPublications({ getTitles, onImageMatches, escapeHtml: esc, i
     return '<span class="publication-badge waiting">Sin verificar</span>';
   }
 
+  function visibleRows() {
+    return filterPublicationRows(rows, { day: day.value, regional: regional.value, query: search.value });
+  }
+
+  function fillRegionals() {
+    const selected = regional.value;
+    rows.forEach((row) => {
+      const name = String(row.regional || '').trim();
+      if (name) regionals.add(name);
+    });
+    regional.replaceChildren(new Option('Todas', ''));
+    [...regionals].sort((a, b) => a.localeCompare(b, 'es')).forEach((name) => regional.add(new Option(name, name)));
+    regional.value = [...regional.options].some((option) => option.value === selected) ? selected : '';
+  }
+
   function render() {
-    const query = search.value.trim().toLocaleLowerCase('es');
-    const visible = rows.filter((row) => !query ||
-      [row.type, row.number, row.regional, row.plates, row.date].join(' ').toLocaleLowerCase('es').includes(query));
+    const visible = visibleRows();
     status.textContent = `${visible.length} publicación(es) en esta página${checking ? ` · Revisando ${checking} PDF` : ''}.`;
     list.innerHTML = visible.length ? visible.map((row) => `
       <article class="publication-card">
@@ -71,9 +96,7 @@ export function initPublications({ getTitles, onImageMatches, escapeHtml: esc, i
   function updateCheck(row) {
     const badge = list.querySelector(`[data-match-index="${row.index}"]`);
     if (badge) badge.innerHTML = matchBadge(row);
-    const query = search.value.trim().toLocaleLowerCase('es');
-    const count = rows.filter((r) => !query || [r.type, r.number, r.regional, r.plates, r.date].join(' ').toLocaleLowerCase('es').includes(query)).length;
-    status.textContent = `${count} publicación(es) en esta página${checking ? ` · Revisando ${checking} PDF` : ''}.`;
+    status.textContent = `${visibleRows().length} publicación(es) en esta página${checking ? ` · Revisando ${checking} PDF` : ''}.`;
   }
 
   async function checkRows(signal, titles, selectedPeriod) {
@@ -127,6 +150,7 @@ export function initPublications({ getTitles, onImageMatches, escapeHtml: esc, i
       const data = await response.json();
       if (signal.aborted) return;
       rows = data.rows;
+      fillRegionals();
       hasNext = Boolean(data.hasNext);
       el('prev').disabled = page === 0;
       el('next').disabled = !hasNext;
@@ -155,12 +179,32 @@ export function initPublications({ getTitles, onImageMatches, escapeHtml: esc, i
     event.preventDefault();
     page = 0;
     search.value = '';
+    day.value = '';
+    regionals.clear();
+    regional.value = '';
     load();
   });
   el('refresh').addEventListener('click', () => load(true));
   el('prev').addEventListener('click', () => { if (page > 0) { page--; load(); } });
   el('next').addEventListener('click', () => { if (hasNext) { page++; load(); } });
   search.addEventListener('input', render);
+  regional.addEventListener('change', render);
+  day.addEventListener('change', () => {
+    const match = day.value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) { render(); return; }
+    const targetYear = String(Number(match[1]));
+    const targetMonth = String(Number(match[2]));
+    if (targetYear !== year.value || targetMonth !== month.value) {
+      if (![...year.options].some((option) => option.value === targetYear)) { render(); return; }
+      year.value = targetYear;
+      month.value = targetMonth;
+      page = 0;
+      search.value = '';
+      regionals.clear();
+      regional.value = '';
+      load();
+    } else render();
+  });
   list.addEventListener('click', async (event) => {
     const button = event.target.closest('[data-check-images]');
     if (!button || button.disabled) return;
