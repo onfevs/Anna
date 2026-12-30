@@ -697,7 +697,13 @@
     color: var(--text-primary);
     padding: 0.7rem 0.9rem;
     font-size: 16px;
+    cursor: text;
     transition: border-color 0.15s ease;
+  }
+
+  select.field-input,
+  input[type="date"].field-input {
+    cursor: pointer;
   }
 
   .field-label {
@@ -913,6 +919,7 @@
     height: 100%;
     margin: 0;
     opacity: 0;
+    cursor: pointer;
   }
 
   .check-box {
@@ -2637,7 +2644,7 @@ h1, h2, h3, h4 { font-family: "Montserrat", ui-sans-serif, sans-serif; }
 .publication-badge.waiting { background: #3b3159; color: #e0d2ff; }
 .publication-plates { margin: .9rem 0; color: #c2cde1; overflow-wrap: anywhere; }
 .publication-plates strong { display: block; color: #e5ebf8; font-weight: 600; }
-.publication-link { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.75rem; color: #b7fbff; text-decoration: underline; text-underline-offset: .2em; }
+.publication-link { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.75rem; color: #b7fbff; text-decoration: underline; text-underline-offset: .2em; cursor: pointer; }
 .publication-pagination { align-items: center; justify-content: center; margin: 1.25rem 0; color: #c4cfe3; }
 .publication-pagination button:disabled { opacity: .45; cursor: not-allowed; }
 .publication-size { display: inline-flex; align-items: center; gap: .4rem; color: #c9d4ea; font-size: .8125rem; font-weight: 600; }
