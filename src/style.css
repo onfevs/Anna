@@ -40,6 +40,9 @@
   --font-sans: "Hind Madurai", ui-sans-serif, system-ui, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
+  /* slate-500 se usa como rótulo y texto atenuado: se eleva para superar 4,5:1 sobre todas las superficies night */
+  --color-slate-500: #8b9fbd;
+
   --color-night-950: #081121;
   --color-night-900: #0c172b;
   --color-night-800: #101e36;
@@ -142,8 +145,8 @@
   --glass-border: rgba(255, 255, 255, 0.06);
   --text-primary: #f1f5f9;
   --text-secondary: #94a3b8;
-  --text-tertiary: #7c8aa5;
-  --text-muted: #64748b;
+  --text-tertiary: #8b9fbd;
+  --text-muted: #8b9fbd;
   --text: var(--text-primary);
   --surface: #111827;
   --surface-light: rgba(255, 255, 255, 0.04);
