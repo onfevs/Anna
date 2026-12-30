@@ -568,13 +568,13 @@ function getNotificationDate(notif, fallbackDate = '') {
 
 function formatShortDate(raw) {
   const d = parseDateValue(raw);
-  if (!d) return raw ? String(raw) : '—';
+  if (!d) return raw ? String(raw) : '-';
   return d.toLocaleDateString('es-CO', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
 function formatDateTime(raw) {
   const d = parseDateValue(raw);
-  if (!d) return raw ? String(raw) : '—';
+  if (!d) return raw ? String(raw) : '-';
   const hasTime = !/^\d{4}-\d{2}-\d{2}$/.test(String(raw || '').trim());
   return d.toLocaleString('es-CO', hasTime
     ? { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }
@@ -3182,7 +3182,7 @@ function buildReportHtml(notifications, { totalInYear, filtersLabel }) {
 <html lang="es">
 <head>
   <meta charset="utf-8" />
-  <title>ANNA — Reporte de notificaciones</title>
+  <title>ANNA: Reporte de notificaciones</title>
   <style>
     * { box-sizing: border-box; }
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; color: #111827; margin: 0; padding: 28px; font-size: 12px; line-height: 1.45; }
@@ -3209,7 +3209,7 @@ function buildReportHtml(notifications, { totalInYear, filtersLabel }) {
   </style>
 </head>
 <body>
-  <h1>ANNA — Reporte de notificaciones</h1>
+  <h1>ANNA: Reporte de notificaciones</h1>
   <p class="sub">Generado el ${escapeHtml(generated)} · ${escapeHtml(filtersLabel || 'Sin filtros adicionales')}</p>
   <div class="summary">
     <div><strong>${notifications.length}</strong><span>En reporte</span></div>
@@ -3218,7 +3218,7 @@ function buildReportHtml(notifications, { totalInYear, filtersLabel }) {
     <div><strong>${massItems.length}</strong><span>Autos masivos</span></div>
   </div>
   ${rows}
-  <p class="foot">ANNA — Gestor de Notificaciones | Agencia Nacional de Minería. Este reporte es una ayuda de lectura y no reemplaza la consulta oficial en la Agencia Nacional de Minería ni la asesoría jurídica.</p>
+  <p class="foot">ANNA: Gestor de Notificaciones | Agencia Nacional de Minería. Este reporte es una ayuda de lectura y no reemplaza la consulta oficial en la Agencia Nacional de Minería ni la asesoría jurídica.</p>
 </body>
 </html>`;
 }
@@ -3758,7 +3758,7 @@ function updateScanStatusIndicators() {
       top.title = exact;
     }
   } else {
-    if (el) el.innerHTML = '<span>Último escaneo: —</span>';
+    if (el) el.innerHTML = '<span>Último escaneo: sin escanear</span>';
     if (top) top.innerHTML = `${icon('clock', 'mr-1 inline h-3 w-3 align-[-2px]')}<span>Sin escanear</span>`;
   }
 }
@@ -3882,7 +3882,7 @@ async function toggleNotificationPreference() {
 }
 
 async function sendTestNotification() {
-  const ok = await showAppNotification('ANNA — Aviso de prueba', {
+  const ok = await showAppNotification('ANNA: Aviso de prueba', {
     body: 'Así se verán los avisos de nuevas notificaciones y autos masivos.',
     tag: 'anna-test',
     url: '/'
