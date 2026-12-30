@@ -50,10 +50,10 @@
     <!-- Main App -->
     <div id="main-app" class="main-app hidden">
       <!-- Mobile sidebar backdrop -->
-      <div id="sidebar-backdrop" class="sidebar-backdrop fixed inset-0 z-40 bg-black/60 backdrop-blur-sm md:hidden" aria-hidden="true"></div>
+      <div id="sidebar-backdrop" class="sidebar-backdrop fixed inset-0 z-40 bg-black/60 md:hidden" aria-hidden="true"></div>
 
       <!-- Sidebar -->
-      <aside class="sidebar fixed inset-y-0 left-0 z-50 flex w-[272px] flex-col border-r border-line bg-night-800/95 shadow-2xl backdrop-blur-xl" id="sidebar" aria-label="Navegación principal">
+      <aside class="sidebar fixed inset-y-0 left-0 z-50 flex w-[272px] flex-col border-r border-line bg-night-800 shadow-2xl" id="sidebar" aria-label="Navegación principal">
         <div class="flex items-center justify-between border-b border-line px-4 py-4">
           <div class="flex min-w-0 items-center gap-3">
             <svg viewBox="0 0 40 40" class="h-10 w-10 shrink-0 drop-shadow-[0_0_8px_rgba(245,158,11,0.3)]" aria-hidden="true">
@@ -127,7 +127,7 @@
       <!-- Main Content -->
       <main class="main-content min-w-0">
         <!-- Top Bar -->
-        <header class="topbar sticky top-0 z-30 flex min-h-16 flex-wrap items-center gap-2 border-b border-line bg-night-900/85 px-3 backdrop-blur-xl sm:gap-3 sm:px-5">
+        <header class="topbar sticky top-0 z-30 flex min-h-16 flex-wrap items-center gap-2 border-b border-line bg-night-900 px-3 sm:gap-3 sm:px-5">
           <button class="action-btn" id="menu-toggle" type="button" aria-label="Abrir menú" aria-controls="sidebar" aria-expanded="false">
             <span data-icon="menu" class="h-[18px] w-[18px]" aria-hidden="true"></span>
           </button>
@@ -674,7 +674,7 @@
     </div>
 
     <!-- Detail Modal -->
-    <div class="modal-overlay fixed inset-0 z-[1000] items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4" id="detail-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-overlay fixed inset-0 z-[1000] items-end justify-center bg-black/70 p-0 sm:items-center sm:p-4" id="detail-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <div class="modal-content modal-sheet flex h-[92dvh] max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-line bg-night-700 shadow-2xl sm:h-auto sm:max-h-[85dvh] sm:rounded-3xl">
         <div class="modal-sheet-handle sm:hidden" aria-hidden="true"></div>
         <div class="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-6 sm:py-4">
@@ -698,7 +698,7 @@
     </div>
 
     <!-- Install Guide Modal -->
-    <div class="modal-overlay fixed inset-0 z-[1100] items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4" id="install-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="install-modal-title">
+    <div class="modal-overlay fixed inset-0 z-[1100] items-end justify-center bg-black/70 p-0 sm:items-center sm:p-4" id="install-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="install-modal-title">
       <div class="modal-content modal-sheet flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border border-line bg-night-700 shadow-2xl sm:rounded-3xl">
         <div class="modal-sheet-handle sm:hidden" aria-hidden="true"></div>
         <div class="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-6 sm:py-4">
@@ -749,7 +749,7 @@
     </div>
 
     <!-- Help Modal -->
-    <div class="modal-overlay fixed inset-0 z-[1200] items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4" id="help-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
+    <div class="modal-overlay fixed inset-0 z-[1200] items-end justify-center bg-black/70 p-0 sm:items-center sm:p-4" id="help-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
       <div class="modal-content modal-sheet flex h-[92dvh] max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-line bg-night-700 shadow-2xl sm:h-auto sm:max-h-[85dvh] sm:rounded-3xl">
         <div class="modal-sheet-handle sm:hidden" aria-hidden="true"></div>
         <div class="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-6 sm:py-4">
@@ -800,7 +800,7 @@
       </div>
     </div>
 
-    <div class="modal-overlay fixed inset-0 z-[1400] items-center justify-center bg-black/70 p-4 backdrop-blur-sm" id="mine-name-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="mine-name-title">
+    <div class="modal-overlay fixed inset-0 z-[1400] items-center justify-center bg-black/70 p-4" id="mine-name-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="mine-name-title">
       <form id="mine-name-form" class="modal-content w-full max-w-sm rounded-3xl border border-line bg-night-700 p-5 shadow-2xl">
         <h3 id="mine-name-title" class="text-base font-bold text-slate-50">Nombre de la mina</h3>
         <p class="mt-1 text-sm text-slate-400">Título <strong id="mine-name-plate" class="font-mono text-slate-100"></strong></p>
@@ -814,7 +814,7 @@
       </form>
     </div>
 
-    <div class="modal-overlay fixed inset-0 z-[1250] items-center justify-center bg-black/70 p-4 backdrop-blur-sm" id="title-actions-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="title-actions-heading">
+    <div class="modal-overlay fixed inset-0 z-[1250] items-center justify-center bg-black/70 p-4" id="title-actions-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="title-actions-heading">
       <div class="modal-content w-full max-w-sm rounded-3xl border border-line bg-night-700 p-5 shadow-2xl">
         <h3 id="title-actions-heading" class="text-lg font-bold text-slate-50">Opciones del título</h3>
         <p id="title-actions-plate" class="mt-1 font-mono text-sm text-slate-400"></p>
@@ -827,7 +827,7 @@
     </div>
 
     <!-- Confirm Modal -->
-    <div class="modal-overlay fixed inset-0 z-[1300] items-center justify-center bg-black/70 p-4 backdrop-blur-sm" id="confirm-modal" style="display:none" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <div class="modal-overlay fixed inset-0 z-[1300] items-center justify-center bg-black/70 p-4" id="confirm-modal" style="display:none" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
       <div class="modal-content w-full max-w-sm rounded-3xl border border-line bg-night-700 p-5 shadow-2xl">
         <div class="mb-3 flex items-start gap-3">
           <span class="confirm-icon" id="confirm-icon" aria-hidden="true"><span data-icon="alert-triangle" class="h-5 w-5"></span></span>
