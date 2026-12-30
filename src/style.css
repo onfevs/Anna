@@ -700,6 +700,14 @@
     transition: border-color 0.15s ease;
   }
 
+  .field-label {
+    display: block;
+    margin-bottom: 0.4rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
   .field-input::placeholder {
     color: var(--text-muted);
   }
@@ -2608,7 +2616,8 @@ h1, h2, h3, h4 { font-family: "Montserrat", ui-sans-serif, sans-serif; }
 .publication-controls label { display: grid; gap: .35rem; color: #c9d4ea; font-weight: 600; }
 .publication-controls select { min-width: 8rem; }
 .publication-controls input[type="date"] { min-width: 9.5rem; }
-.publication-toolbar input { flex: 1; min-width: min(100%, 15rem); }
+.publication-search { display: grid; flex: 1; gap: .35rem; min-width: min(100%, 15rem); color: #c9d4ea; font-size: .8125rem; font-weight: 600; }
+.publication-search .field-input { width: 100%; }
 .publication-status, .publication-note { color: #aebed8; font-size: .875rem; }
 .publication-status { margin: .75rem 0; }
 .publication-list { display: grid; gap: .8rem; }
