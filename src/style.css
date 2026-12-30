@@ -2543,6 +2543,8 @@ h1, h2, h3, h4 { font-family: "Montserrat", ui-sans-serif, sans-serif; }
 .publication-link { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.75rem; color: #b7fbff; text-decoration: underline; text-underline-offset: .2em; }
 .publication-pagination { align-items: center; justify-content: center; margin: 1.25rem 0; color: #c4cfe3; }
 .publication-pagination button:disabled { opacity: .45; cursor: not-allowed; }
+.publication-size { display: inline-flex; align-items: center; gap: .4rem; color: #c9d4ea; font-size: .8125rem; font-weight: 600; }
+.publication-size select { min-width: 4.5rem; padding: .45rem .6rem; }
 .publication-skeleton { height: 7rem; border-radius: 1rem; }
 .publication-note { margin-top: .75rem; }
 .nav-btn.active { color: #e1d7ff; background: rgba(134, 110, 199, .17); }

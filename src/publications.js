@@ -26,10 +26,10 @@ export function initPublications({ getTitles, onImageMatches, escapeHtml: esc, i
   const month = el('month');
   const day = el('day');
   const regional = el('regional');
+  const sizeSelect = el('size');
   const list = el('list');
   const status = el('status');
   const search = el('search');
-  const regionals = new Set();
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota', year: 'numeric', month: 'numeric' })
     .formatToParts(new Date());
   const currentYear = Number(today.find((part) => part.type === 'year').value);
@@ -40,17 +40,24 @@ export function initPublications({ getTitles, onImageMatches, escapeHtml: esc, i
   month.value = String(currentMonth);
 
   let page = 0;
-  let rows = [];
+  let size = Number(sizeSelect?.value) || 10;
+  let monthRows = [];
   let checks = new Map();
   let imageChecks = new Map();
+  let regionals = new Set();
   let controller = null;
-  let hasNext = false;
-  let checking = 0;
+  let currentCtx = null;
+  let view = { filtered: [], visible: [] };
+  let renderedKeys = null;
   let active = false;
 
+  const decorate = (rows, backendPage) => rows.map((row) => ({
+    ...row, _page: backendPage, _key: `${backendPage}:${row.index}`
+  }));
+
   function matchBadge(row) {
-    const result = checks.get(row.index);
-    const matches = [...new Set([...(result?.matches || []), ...(imageChecks.get(row.index) || [])])];
+    const result = checks.get(row._key);
+    const matches = [...new Set([...(result?.matches || []), ...(imageChecks.get(row._key) || [])])];
     if (matches.length) {
       return `<span class="publication-badge match">Sí · ${esc(matches.join(', '))}</span>`;
     }
@@ -59,13 +66,17 @@ export function initPublications({ getTitles, onImageMatches, escapeHtml: esc, i
     return '<span class="publication-badge waiting">Sin verificar</span>';
   }
 
-  function visibleRows() {
-    return filterPublicationRows(rows, { day: day.value, regional: regional.value, query: search.value });
+  function updateStatus() {
+    const ctx = currentCtx;
+    const parts = [`Mostrando ${view.visible.length} de ${view.filtered.length} publicación(es)`];
+    if (ctx && !ctx.allLoaded) parts.push('Cargando más');
+    if (ctx?.checking) parts.push(`Revisando ${ctx.checking} PDF`);
+    status.textContent = `${parts.join(' · ')}.${ctx && !ctx.titles.length ? ' Agrega títulos para comparar.' : ''}`;
   }
 
   function fillRegionals() {
     const selected = regional.value;
-    rows.forEach((row) => {
+    monthRows.forEach((row) => {
       const name = String(row.regional || '').trim();
       if (name) regionals.add(name);
     });
@@ -74,103 +85,157 @@ export function initPublications({ getTitles, onImageMatches, escapeHtml: esc, i
     regional.value = [...regional.options].some((option) => option.value === selected) ? selected : '';
   }
 
-  function render() {
-    const visible = visibleRows();
-    status.textContent = `${visible.length} publicación(es) en esta página${checking ? ` · Revisando ${checking} PDF` : ''}.`;
-    list.innerHTML = visible.length ? visible.map((row) => `
+  function updatePagination() {
+    const count = view.filtered.length;
+    const totalPages = Math.max(1, Math.ceil(count / size));
+    el('prev').disabled = page === 0;
+    el('next').disabled = count <= (page + 1) * size;
+    el('page').textContent = `Página ${page + 1} de ${totalPages}`;
+  }
+
+  async function drainChecks(ctx) {
+    if (ctx.running) return;
+    ctx.running = true;
+    try {
+      while (ctx === currentCtx && !ctx.signal.aborted && ctx.queue.length) {
+        const batch = ctx.queue.splice(0, 2);
+        await Promise.all(batch.map(async (row) => {
+          let result = { matches: listedMatches(row.plates, ctx.titles), complete: false };
+          try {
+            const response = await fetch('/api/publications/check', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ year: ctx.year, month: ctx.month, page: row._page, index: row.index, titles: ctx.titles }),
+              signal: ctx.signal
+            });
+            if (response.ok) result = await response.json();
+          } catch {
+            if (ctx.signal.aborted) return;
+          }
+          if (ctx.signal.aborted || ctx !== currentCtx) return;
+          checks.set(row._key, result);
+          ctx.checking--;
+          updateCheck(row);
+        }));
+      }
+    } finally {
+      ctx.running = false;
+      if (ctx === currentCtx && !ctx.signal.aborted && ctx.queue.length) drainChecks(ctx);
+    }
+  }
+
+  function queueVisibleChecks() {
+    const ctx = currentCtx;
+    if (!ctx) return;
+    for (const row of view.visible) {
+      if (checks.has(row._key)) continue;
+      const listed = listedMatches(row.plates, ctx.titles);
+      checks.set(row._key, { matches: listed, pending: Boolean(ctx.titles.length && row.documentUrl), complete: false });
+      if (ctx.titles.length && row.documentUrl) {
+        ctx.checking++;
+        ctx.queue.push(row);
+      }
+    }
+    if (ctx.queue.length) drainChecks(ctx);
+  }
+
+  function render(force = false) {
+    fillRegionals();
+    const filtered = filterPublicationRows(monthRows, { day: day.value, regional: regional.value, query: search.value });
+    const totalPages = Math.max(1, Math.ceil(filtered.length / size));
+    page = Math.min(Math.max(page, 0), totalPages - 1);
+    const visible = filtered.slice(page * size, (page + 1) * size);
+    view = { filtered, visible };
+    const keys = visible.map((row) => row._key).join('|');
+    if (force || keys !== renderedKeys) {
+      renderedKeys = keys;
+      list.innerHTML = visible.length ? visible.map((row) => `
       <article class="publication-card">
         <div class="publication-card-top">
           <div>
             <p class="publication-date">${esc(formatDate(row.date))} · ${esc(row.regional || 'Regional sin indicar')}</p>
             <h4>${esc(row.type || 'Publicación')} ${esc(row.number || '')}</h4>
           </div>
-          <div class="publication-match"><span>Coincidencia</span><div data-match-index="${row.index}">${matchBadge(row)}</div></div>
+          <div class="publication-match"><span>Coincidencia</span><div data-match-key="${row._key}">${matchBadge(row)}</div></div>
         </div>
         <p class="publication-plates"><strong>Placas publicadas</strong> ${esc(row.plates || 'Sin placas en la tabla')}</p>
         ${row.documentUrl ? `<a class="publication-link" href="${esc(row.documentUrl)}" target="_blank" rel="noopener noreferrer">${icon('external-link', 'h-4 w-4')} Abrir documento oficial</a>
-          <button class="publication-link" type="button" data-check-images="${row.index}">Revisar páginas escaneadas</button>` : '<p class="publication-note">Documento no disponible.</p>'}
+          <button class="publication-link" type="button" data-check-images="${row._key}">Revisar páginas escaneadas</button>` : '<p class="publication-note">Documento no disponible.</p>'}
       </article>
     `).join('') : '<p class="publication-empty">No hay publicaciones para mostrar en esta página.</p>';
+    }
+    updatePagination();
+    queueVisibleChecks();
+    updateStatus();
   }
 
   function updateCheck(row) {
-    const badge = list.querySelector(`[data-match-index="${row.index}"]`);
+    const badge = list.querySelector(`[data-match-key="${row._key}"]`);
     if (badge) badge.innerHTML = matchBadge(row);
-    status.textContent = `${visibleRows().length} publicación(es) en esta página${checking ? ` · Revisando ${checking} PDF` : ''}.`;
+    updateStatus();
   }
 
-  async function checkRows(signal, titles, selectedPeriod) {
-    let next = 0;
-    async function worker() {
-      while (!signal.aborted) {
-        const row = rows[next++];
-        if (!row) return;
-        if (!row.documentUrl) continue;
-        const direct = listedMatches(row.plates, titles);
-        let result = { matches: direct, complete: false };
-        if (row.documentUrl) {
-          try {
-            const response = await fetch('/api/publications/check', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ ...selectedPeriod, index: row.index, titles }), signal
-            });
-            if (response.ok) result = await response.json();
-          } catch {
-            if (signal.aborted) return;
-          }
-        }
-        if (signal.aborted) return;
-        checks.set(row.index, result);
-        checking--;
-        updateCheck(row);
+  async function fetchPage(ctx, backendPage, refresh) {
+    const params = new URLSearchParams({ year: ctx.year, month: ctx.month, page: backendPage, ...(refresh ? { refresh: '1' } : {}) });
+    const response = await fetch(`/api/publications?${params}`, { signal: ctx.signal });
+    if (!response.ok) throw new Error('Consulta fallida');
+    return response.json();
+  }
+
+  async function backgroundLoad(ctx, startPage) {
+    let nextPage = startPage;
+    let hasNext = true;
+    try {
+      while (hasNext && ctx === currentCtx && !ctx.signal.aborted) {
+        const data = await fetchPage(ctx, nextPage, false);
+        if (ctx !== currentCtx || ctx.signal.aborted) return;
+        if (data.rows?.length) monthRows.push(...decorate(data.rows, nextPage));
+        hasNext = Boolean(data.hasNext);
+        ctx.allLoaded = !hasNext;
+        nextPage++;
+        render();
       }
+    } catch {
+      if (ctx !== currentCtx) return;
+      ctx.allLoaded = true;
     }
-    await Promise.all([worker(), worker()]);
+    if (ctx === currentCtx) render();
   }
 
   async function load(refresh = false) {
     controller?.abort();
     controller = new AbortController();
     const signal = controller.signal;
-    rows = [];
+    const titles = [...new Set(getTitles().map((title) => String(title).trim().toUpperCase()))]
+      .filter((title) => /^[A-Z0-9][A-Z0-9-]{2,19}$/.test(title));
+    const ctx = {
+      signal, year: Number(year.value), month: Number(month.value), titles,
+      queue: [], checking: 0, running: false, allLoaded: false
+    };
+    currentCtx = ctx;
+    monthRows = [];
     checks = new Map();
     imageChecks = new Map();
-    checking = 0;
-    hasNext = false;
+    regionals = new Set();
+    view = { filtered: [], visible: [] };
+    page = 0;
+    renderedKeys = null;
     status.textContent = 'Consultando la fuente oficial de la ANM…';
     list.innerHTML = '<div class="publication-skeleton skeleton"></div><div class="publication-skeleton skeleton"></div>';
     el('prev').disabled = true;
     el('next').disabled = true;
-    el('page').textContent = `Página ${page + 1}`;
-    const selectedPeriod = { year: Number(year.value), month: Number(month.value), page };
+    el('page').textContent = '';
     try {
-      const params = new URLSearchParams({ ...selectedPeriod, ...(refresh ? { refresh: '1' } : {}) });
-      const response = await fetch(`/api/publications?${params}`, { signal });
-      if (!response.ok) throw new Error('Consulta fallida');
-      const data = await response.json();
-      if (signal.aborted) return;
-      rows = data.rows;
-      fillRegionals();
-      hasNext = Boolean(data.hasNext);
-      el('prev').disabled = page === 0;
-      el('next').disabled = !hasNext;
-      const titles = [...new Set(getTitles().map((title) => String(title).trim().toUpperCase()))]
-        .filter((title) => /^[A-Z0-9][A-Z0-9-]{2,19}$/.test(title));
-      rows.forEach((row) => checks.set(row.index, {
-        matches: listedMatches(row.plates, titles), pending: Boolean(row.documentUrl && titles.length), complete: false
-      }));
-      checking = titles.length ? rows.filter((row) => row.documentUrl).length : 0;
+      const first = await fetchPage(ctx, 0, refresh);
+      if (signal.aborted || ctx !== currentCtx) return;
+      monthRows = decorate(first.rows, 0);
+      ctx.allLoaded = !first.hasNext;
       render();
-      if (titles.length) await checkRows(signal, titles, selectedPeriod);
-      else {
-        rows.forEach((row) => checks.set(row.index, { matches: [], complete: false }));
-        render();
-        status.textContent += ' Agrega títulos para comparar.';
-      }
+      if (first.hasNext) backgroundLoad(ctx, 1);
     } catch {
-      if (signal.aborted) return;
+      if (signal.aborted || ctx !== currentCtx) return;
       status.textContent = 'No se pudo consultar la ANM. Intenta actualizar.';
       list.innerHTML = '<p class="publication-empty">La fuente oficial no respondió correctamente.</p>';
+      renderedKeys = null;
       el('prev').disabled = page === 0;
     }
   }
@@ -185,17 +250,18 @@ export function initPublications({ getTitles, onImageMatches, escapeHtml: esc, i
     load();
   });
   el('refresh').addEventListener('click', () => load(true));
-  el('prev').addEventListener('click', () => { if (page > 0) { page--; load(); } });
-  el('next').addEventListener('click', () => { if (hasNext) { page++; load(); } });
-  search.addEventListener('input', render);
-  regional.addEventListener('change', render);
+  el('prev').addEventListener('click', () => { if (page > 0) { page--; render(); } });
+  el('next').addEventListener('click', () => { if (view.filtered.length > (page + 1) * size) { page++; render(); } });
+  search.addEventListener('input', () => { page = 0; render(); });
+  regional.addEventListener('change', () => { page = 0; render(); });
+  sizeSelect?.addEventListener('change', () => { size = Number(sizeSelect.value) || 10; page = 0; render(); });
   day.addEventListener('change', () => {
     const match = day.value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (!match) { render(); return; }
+    if (!match) { page = 0; render(); return; }
     const targetYear = String(Number(match[1]));
     const targetMonth = String(Number(match[2]));
     if (targetYear !== year.value || targetMonth !== month.value) {
-      if (![...year.options].some((option) => option.value === targetYear)) { render(); return; }
+      if (![...year.options].some((option) => option.value === targetYear)) { page = 0; render(); return; }
       year.value = targetYear;
       month.value = targetMonth;
       page = 0;
@@ -203,22 +269,25 @@ export function initPublications({ getTitles, onImageMatches, escapeHtml: esc, i
       regionals.clear();
       regional.value = '';
       load();
-    } else render();
+    } else {
+      page = 0;
+      render();
+    }
   });
   list.addEventListener('click', async (event) => {
     const button = event.target.closest('[data-check-images]');
     if (!button || button.disabled) return;
-    const index = Number(button.dataset.checkImages);
-    const row = rows.find((item) => item.index === index);
-    if (!row) return;
-    const signal = controller.signal;
-    const period = { year: Number(year.value), month: Number(month.value), page, index };
-    const titles = [...new Set(getTitles().map((t) => String(t).trim().toUpperCase()))]
-      .filter((t) => /^[A-Z0-9][A-Z0-9-]{2,19}$/.test(t));
+    const key = button.dataset.checkImages;
+    const row = monthRows.find((item) => item._key === key);
+    const ctx = currentCtx;
+    if (!row || !ctx) return;
+    const signal = ctx.signal;
+    const titles = ctx.titles;
     if (!titles.length) { button.textContent = 'Agrega títulos para comparar'; return; }
     button.disabled = true;
     button.textContent = 'Revisando páginas…';
     try {
+      const period = { year: ctx.year, month: ctx.month, page: row._page, index: row.index };
       const request = (url, body) => fetch(url, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal
       }).then((response) => {
@@ -237,10 +306,10 @@ export function initPublications({ getTitles, onImageMatches, escapeHtml: esc, i
         complete = complete && result.complete;
       }
       if (signal.aborted) return;
-      imageChecks.set(index, [...found.keys()]);
-      if (found.size) onImageMatches?.(row, found, checks.get(index)?.details || {});
-      render();
-      const updated = list.querySelector(`[data-check-images="${index}"]`);
+      imageChecks.set(key, [...found.keys()]);
+      if (found.size) onImageMatches?.(row, found, checks.get(key)?.details || {});
+      render(true);
+      const updated = list.querySelector(`[data-check-images="${key}"]`);
       if (updated) updated.textContent = complete ? 'Páginas escaneadas revisadas' : 'Revisión parcial de imágenes';
     } catch {
       if (!signal.aborted) button.textContent = 'No se pudo revisar. Reintentar';

@@ -18,6 +18,8 @@ El usuario solicita que cada tarea terminada incluya pruebas, commit descriptivo
 
 Publicaciones ANM permite filtrar las filas cargadas del mes por día (`#publications-day`) y por ciudad/regional (`#publications-regional`). Si se elige un día de otro mes, la vista cambia al año y mes correspondientes y recarga el listado. El filtro de día y ciudad se combina con la búsqueda local y se aplica en `filterPublicationRows`; sin filtros se conserva el listado mensual completo.
 
+El listado carga el mes en segundo plano página a página y muestra «Mostrando X de Y publicación(es)» en el estado, además de «Página A de B». El selector «Mostrar» (`#publications-size`) permite ver 10, 20 o 30 publicaciones por página; 30 es el máximo. La paginación, los filtros y el contador se calculan en el cliente sobre las filas del mes ya cargadas; la verificación de PDFs se hace solo para las filas visibles de la página actual.
+
 ## Versión visible
 
 La versión del paquete en `package.json` se comparte mediante `lib/version.js` entre la interfaz y `/api/health`. Aparece en la barra superior, el menú lateral, el pie de página y la sección Acerca de. El flujo de GitHub incrementa la versión patch al publicar en `main` y la compilación incorpora ese número.
